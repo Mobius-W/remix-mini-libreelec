@@ -316,6 +316,15 @@ jobs:
             make image > ../out/build-full.log 2>&1 \
             || { echo "--- last 300 lines of build-full.log ---"; \
                  tail -300 ../out/build-full.log; exit 1; }
+          # Copy the image to ../out/ IMMEDIATELY.  The artifact step ships
+          # ../out/ only, and the image-inspection steps after this one can
+          # fail (partition assert, dtb gate) — a failed step after a 2 h
+          # build must not take the finished image down with it.  Measured
+          # cost of the old layout: run 48821975135 lost everything at the
+          # build step itself; a later assert failure would have done the
+          # same to a successful build.
+          cp target/LibreELEC-A64.aarch64-*.img.gz ../out/
+          ls -lh ../out/*.img.gz
           tail -60 ../out/build-full.log
           gzip -f ../out/build-full.log
           ls -l ../out/
