@@ -38,7 +38,7 @@ fi
 
 # ---- 1. uboot_helper: board registration ---------------------------------
 echo
-echo "== [1/3] scripts/uboot_helper: register remix-mini =="
+echo "== [1/4] scripts/uboot_helper: register remix-mini =="
 UH_PATCH="$OVERLAY/scripts/9000-uboot_helper-add-remix-mini.patch"
 [ -f "$UH_PATCH" ] || die "missing $UH_PATCH"
 # git apply rejects a patch whose last line is unterminated ("corrupt patch at
@@ -101,7 +101,7 @@ fi
 
 # ---- 2. kernel patches ---------------------------------------------------
 echo
-echo "== [2/3] projects/Allwinner/patches/linux: board DTS (+ Wi-Fi backport) =="
+echo "== [2/4] projects/Allwinner/patches/linux: board DTS (+ Wi-Fi backport) =="
 PATCH_DST="$LE/projects/Allwinner/patches/linux"
 mkdir -p "$PATCH_DST"
 
@@ -134,9 +134,51 @@ for f in "$PATCH_DST"/9*.patch; do
 	esac
 done
 
-# ---- 3. kernel config ----------------------------------------------------
+# ---- 3. strace header patches (linux-7.4 compatibility) -------------------
 echo
-echo "== [3/3] projects/Allwinner/linux/linux.aarch64.conf =="
+echo "== [3/4] packages/debug/strace/patches: linux-7.4 header fixes =="
+# LE b20f387 pins strace 7.3, whose bundled io_uring/bpf headers predate the
+# linux-7.4-rc6 kernel LE builds.  The full image run died at strace:target
+# (seq 205/311) with:
+#     io_uring.c:511: error: 'struct io_uring_rsrc_update2' has no member named 'resv'
+# (measured 2026-12-11, run 48821975135).  Upstream fixed exactly this in
+# commit d45d242 (2026-12-08, three days after our pin): two strace commits
+# updating the bundled headers to v7.4-rc3/rc6 and adapting io_uring.c.
+# packages/debug/strace/patches/*.patch are applied by LE's unpack step
+# automatically, so installing them here is sufficient.  Verified 2026-12-12:
+# all four patches (LE's own 0001-autoreconf + 0002-fix-autoconf-archive, plus
+# these two) apply cleanly to the sha256-matched strace-7.3.tar.xz, zero
+# rejects.  The copies in overlay/strace/ are byte-identical to LE master.
+STRACE_DST="$LE/packages/debug/strace/patches"
+mkdir -p "$STRACE_DST"
+for p in "$OVERLAY"/strace/*.patch; do
+	[ -f "$p" ] || continue
+	base=$(basename "$p")
+	[ -z "$(tail -c1 "$p")" ] \
+		|| die "$base has no trailing newline — append one before installing"
+	if [ -f "$STRACE_DST/$base" ]; then
+		if cmp -s "$p" "$STRACE_DST/$base"; then
+			note "$base — already present, identical"
+			continue
+		fi
+		note "$base — REFRESHED (was different)"
+	fi
+	cp "$p" "$STRACE_DST/$base"
+	note "$base — installed ($(wc -l < "$p" | tr -d ' ') lines)"
+done
+# If LE ever ships these itself (pin moved past d45d242), the identical copies
+# are skipped above and these assertions still hold.  If LE RENAMED them, fail
+# loudly here so the maintainer re-audits instead of silently losing the fix.
+for must in 0003-bundled-update-linux-io-uring-h.patch \
+	    0004-bundled-update-linux-bpf-h-to-v7-4-rc3.patch; do
+	[ -f "$STRACE_DST/$must" ] \
+		|| die "strace patch $must not present in $STRACE_DST — the linux-7.4 build fix would be lost"
+done
+note "strace patch dir: $(ls "$STRACE_DST" | tr '\n' ' ')"
+
+# ---- 4. kernel config ----------------------------------------------------
+echo
+echo "== [4/4] projects/Allwinner/linux/linux.aarch64.conf =="
 CONF="$LE/projects/Allwinner/linux/linux.aarch64.conf"
 FRAG="$OVERLAY/kernel/linux.aarch64.conf.fragment"
 [ -f "$FRAG" ] || die "missing $FRAG"
@@ -171,7 +213,7 @@ rm -f "$FRAG_LINES"
 
 note "config: $added appended, $skipped already correct"
 
-# ---- 4. report -----------------------------------------------------------
+# ---- 5. report -----------------------------------------------------------
 echo
 echo "== overlay applied =="
 if [ -d "$LE/.git" ]; then
