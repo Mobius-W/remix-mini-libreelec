@@ -176,11 +176,36 @@ jobs:
           fi
 
       - name: Install host dependencies
+        # Two sources, both read rather than guessed.
+        #
+        # 1. LibreELEC's own scripts/checkdeps at the pinned ref.  Its dep_map /
+        #    file_map / perl_map are the authoritative list, and DISTRO=ubuntu
+        #    falls into the script's `*)` branch, which is where mkfontscale /
+        #    mkfontdir / bdftopcf -> xfonts-utils and xsltproc -> xsltproc come
+        #    from (checkdeps:212-219).  Note checkdeps runs get_deps TWICE — once
+        #    to offer an interactive `sudo apt-get install`, once to re-check and
+        #    exit 1 — so on a TTY-less runner it can only ever report.
+        #
+        # 2. What it actually reported missing on ubuntu-24.04 (run 48683283963,
+        #    2026-12-11): xfonts-utils, rdfind, libparse-yapp-perl, gperf,
+        #    xsltproc, libxml-parser-perl, patchutils, lzop.  That run died here,
+        #    2m46s in, with the package list buried under `| tail -200`.
+        #
+        # The rest of the list is dep_map/perl_map/file_map made explicit, so a
+        # runner-image change cannot quietly reintroduce a gap.  default-jre is
+        # deliberately NOT added: checkdeps asks for it, the hosted image already
+        # has it, and the package is large.  If that ever stops being true the
+        # checkdeps gate below names it in ~10 s instead of after a build.
+        #
+        # gcc-aarch64-linux-gnu is ours, not LibreELEC's.
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential bison flex libssl-dev bc \
-            cpio kmod rsync unzip wget python3 git gettext gawk \
-            libncurses-dev zlib1g-dev xz-utils file \
+          sudo apt-get install -y -qq \
+            build-essential bison flex libssl-dev bc cpio kmod rsync unzip zip \
+            wget curl python3 git gettext gawk diffutils bzip2 zstd lzop file \
+            xz-utils zlib1g-dev libc6-dev libncurses-dev \
+            gperf xsltproc rdfind patchutils xfonts-utils \
+            libjson-perl libparse-yapp-perl libxml-parser-perl \
             gcc-aarch64-linux-gnu
 
       - name: Clone LibreELEC and apply the overlay
@@ -207,14 +232,48 @@ jobs:
           n=$(grep -c "'remix-mini':" le/scripts/uboot_helper)
           [ "$n" = 1 ] || { echo "FAIL: uboot_helper has $n remix-mini blocks, expected 1"; exit 1; }
 
+      - name: LibreELEC checkdeps gate
+        # Run LE's own dependency check as its own step, BEFORE anything
+        # expensive.  Without it a missing host package surfaces as
+        # "FAILED COMMAND ${SCRIPTS}/checkdeps" hundreds of lines into the build
+        # step with the package list already truncated away by the tail — which
+        # is exactly how run 48683283963 lost 2m46s and still needed a second
+        # look to explain itself.  Here it fails in ~10 s and names the packages.
+        #
+        # Same env as the build steps, because checkdeps' project-specific
+        # additions key off PROJECT/DEVICE.
+        run: |
+          set -euo pipefail
+          cd le
+          PROJECT=Allwinner DEVICE=A64 ARCH=aarch64 UBOOT_SYSTEM=remix-mini \
+            ./scripts/checkdeps
+
       - name: Build — minimal route (build_mt linux)
         if: env.PROFILE == 'minimal'
         run: |
           set -euo pipefail
           cd le
           # AGENTS.md sanctions a single-package build as the test.  This is it.
+          #
+          # Full output goes to a file rather than straight into the step log.
+          # `| tail -200` — what this step used to do — is the wrong trade: a
+          # parallel make emits tens of thousands of lines, and the errors that
+          # explain a late failure sit among the EARLIEST of them, so tail
+          # discards the only evidence.  Measured consequence: run 48683240165's
+          # three cfg80211 errors survived only because they happened to be near
+          # the end; a driver error in an earlier file would not have.
+          #
+          # On failure: print the last 200 lines for the job summary, keep the
+          # whole log, and let the artifact step (if: always()) ship it.
+          mkdir -p ../out
           PROJECT=Allwinner DEVICE=A64 ARCH=aarch64 UBOOT_SYSTEM=remix-mini \
-            ./scripts/build_mt linux 2>&1 | tail -200
+            ./scripts/build_mt linux > ../out/build-minimal.log 2>&1 \
+            || { echo "--- last 200 lines of build-minimal.log ---"; \
+                 tail -200 ../out/build-minimal.log; exit 1; }
+          tail -40 ../out/build-minimal.log
+          # gzip: the log is for debugging, not for reading in the browser.
+          gzip -f ../out/build-minimal.log
+          ls -l ../out/
 
       - name: Build — full route (make image)
         if: env.PROFILE == 'full'
@@ -222,8 +281,15 @@ jobs:
           set -euo pipefail
           cd le
           # Explicitly requested via workflow_dispatch profile=full.  Hours.
+          # Same log-to-file reasoning as the minimal route above.
+          mkdir -p ../out
           PROJECT=Allwinner DEVICE=A64 ARCH=aarch64 UBOOT_SYSTEM=remix-mini \
-            make image 2>&1 | tail -300
+            make image > ../out/build-full.log 2>&1 \
+            || { echo "--- last 300 lines of build-full.log ---"; \
+                 tail -300 ../out/build-full.log; exit 1; }
+          tail -60 ../out/build-full.log
+          gzip -f ../out/build-full.log
+          ls -l ../out/
 
       # ----------------------------------------------------------------
       # Hard assertions.  These are the user's actual requirements, each

@@ -19,7 +19,12 @@
 # We backport from 7595a62d45ee1a2297eafa5f2ef5d0a45142d84d (Linux 7.3.4), the
 # newest tree that still carries the driver and is temporally closest to
 # 7.4-rc6 — closest means the fewest cfg80211/mac80211 API deltas to fix.
-# v7.2 is the documented fallback (RTL8723BS_BACKPORT_REF=v7.2).
+#
+# RTL8723BS_BACKPORT_REF=v7.2 is accepted, but it is NOT a remedy for API drift:
+# measured 2026-12-11, every tree from v7.2 through 7.3.4 declares the same
+# `bool pairwise` in cfg80211_ops, so no older ref changes the outcome against a
+# v7.4-rc6 target.  Drift is handled by step 3b instead.  Pick an older ref only
+# if a *newer* one ever stops carrying the driver at all.
 #
 # WHAT IT EMITS
 # -------------
@@ -50,9 +55,41 @@
 # -------------------------------------
 # A staging driver removed upstream may well not build against 7.4-rc6.  This
 # script only proves the patch *applies*.  Compilation is proven (or not) by
-# the CI build, and a missing r8723bs.ko in the rootfs is caught afterwards by
-# tools/verify_le_image.sh.  Re-run with RTL8723BS_BACKPORT_REF=v7.2 if the
-# build fails on cfg80211 changes.
+# the CI build, and a missing r8723bs.ko is caught afterwards by
+# tools/inspect_le_image.sh (rootfs side) and by the assert steps in
+# .github/workflows/build.yml and kernel-proof.yml (tree side).
+#
+# (This comment used to name "tools/verify_le_image.sh", which has never
+# existed — a typo, not a missing tool.  Corrected 2026-12-11.)
+#
+# THE cfg80211 DRIFT IS REAL, AND AN OLDER BACKPORT REF CANNOT FIX IT
+# -------------------------------------------------------------------
+# Measured 2026-12-11 (CI run 48683240165, job "kernel modules + r8723bs.ko"):
+# `make modules` died with three -Werror=incompatible-pointer-types errors in
+# os_dep/ioctl_cfg80211.c, at the .add_key / .get_key / .del_key initialisers
+# of rtw_cfg80211_ops.  The cause was read out of the two real headers, not
+# guessed:
+#
+#   v7.3      include/net/cfg80211.h  ->  int link_id, u8 key_index, bool pairwise, ...
+#   v7.4-rc6  include/net/cfg80211.h  ->  int link_id, u8 key_index,
+#                                         enum nl80211_key_type type, ...
+#
+# A whole-struct diff of cfg80211_ops between those two tags gives exactly:
+#   3 CHANGED  add_key, get_key, del_key   (bool pairwise -> enum nl80211_key_type)
+#   5 ADDED    update_beacon, get_station_unlocked, dump_station_unlocked,
+#              mgmt_tx_unlocked, nan_set_non_evac_channels  (all optional ops;
+#              a driver that does not implement them is not an error)
+#   0 REMOVED
+# So this one API change is the complete set of ops-struct drift, and there is
+# no fourth mismatch hiding behind it.
+#
+# WHY THE "RE-RUN WITH v7.2" FALLBACK THIS FILE USED TO RECOMMEND IS WRONG:
+# the drift is TARGET-side and NEWER than the backport source.  v7.3 (and
+# therefore v7.2, and the 7.3.4 commit this script defaults to) all still
+# declare `bool pairwise`, so an older ref produces the same incompatible
+# pointer types against the same v7.4-rc6 target.  Changing SRC_REF cannot
+# help.  Step 3b below is the fix: it detects what the TARGET header declares
+# and adapts the fetched source to match, asserting the substitution count.
 #
 # Usage: fetch-rtl8723bs.sh [output.patch]
 
@@ -144,6 +181,85 @@ grep -q "rtl8723bs/" "$WORK/mod/Makefile" || die "Makefile insertion failed"
 grep -q "rtl8723bs/Kconfig" "$WORK/mod/Kconfig" || die "Kconfig insertion failed"
 note "Makefile: $(wc -l < "$WORK/mod/Makefile" | tr -d ' ') lines (was $(wc -l < "$WORK/orig/Makefile" | tr -d ' '))"
 note "Kconfig:  $(wc -l < "$WORK/mod/Kconfig" | tr -d ' ') lines (was $(wc -l < "$WORK/orig/Kconfig" | tr -d ' '))"
+
+# ---- 3b. adapt the driver to the TARGET kernel's cfg80211 key-op API ------
+# Measured 2026-12-11: against a v7.4-rc6 target the backported driver failed to
+# compile with three -Werror=incompatible-pointer-types errors at the .add_key /
+# .get_key / .del_key initialisers of rtw_cfg80211_ops, because v7.4-rc6 changed
+# those three from `bool pairwise` to `enum nl80211_key_type type` (v7.3 and
+# everything older still says `bool pairwise`).  See the header comment for the
+# whole-struct diff, which shows this is the ONLY ops-struct drift.
+#
+# The form is READ FROM THE TARGET HEADER rather than assumed, so this step stays
+# correct if TARGET_REF moves: a target that still declares `bool pairwise`
+# needs no adaptation at all.
+#
+# The substitution is deliberately type-only.  cfg80211_rtw_add_key never read
+# its `pairwise` argument — it sets `param->u.crypt.set_tx = 1` unconditionally
+# ("for wpa/wpa2 pairwise key") — so renaming the parameter to `key_type` and
+# leaving the body alone preserves the driver's existing behaviour exactly.
+# Making the body honour key_type would be a behaviour change, not a backport
+# fix, and belongs in a separate, tested commit if ever wanted.
+echo "== adapt driver to $TARGET_REF cfg80211 key-op API =="
+CFG="$WORK/orig/cfg80211.h"
+fetch "https://raw.githubusercontent.com/torvalds/linux/$TARGET_REF/include/net/cfg80211.h" "$CFG"
+
+# Flatten the ops struct onto one line so a multi-line declaration can be
+# matched without whitespace noise, then pull each key op's declaration out.
+OPS1=$(awk '/^struct cfg80211_ops \{/,/^\};/' "$CFG" | tr '\n\t' '  ' | tr -s ' ')
+[ -n "$OPS1" ] || die "cannot find 'struct cfg80211_ops' in $TARGET_REF cfg80211.h"
+
+want=
+for op in add_key get_key del_key; do
+	sig=$(printf '%s\n' "$OPS1" | grep -o "int (\*$op)([^;]*);" | head -1)
+	[ -n "$sig" ] || die "no $op declaration in $TARGET_REF cfg80211_ops"
+	case "$sig" in
+		*"enum nl80211_key_type"*) form=keytype ;;
+		*"bool pairwise"*)         form=pairwise ;;
+		*) die "unexpected $op signature in target header: $sig" ;;
+	esac
+	# All three must agree, or the driver cannot be adapted by one rule.
+	[ -z "$want" ] || [ "$want" = "$form" ] \
+		|| die "$TARGET_REF cfg80211_ops key ops disagree: add_key=$want but $op=$form"
+	want=$form
+	note "target $op: $form"
+done
+
+F="$WORK/src/$DRV/os_dep/ioctl_cfg80211.c"
+[ -f "$F" ] || die "expected $DRV/os_dep/ioctl_cfg80211.c in the backport source"
+before=$(grep -c 'bool pairwise' "$F" || true)
+note "source declares 'bool pairwise' on $before line(s)"
+
+if [ "$want" = pairwise ]; then
+	note "target already uses 'bool pairwise' — source needs no adaptation"
+elif [ "$before" -eq 0 ]; then
+	note "source already uses the target's form — nothing to adapt"
+else
+	tmp="$WORK/keyops.c"
+	sed 's/bool pairwise/enum nl80211_key_type key_type/g' "$F" > "$tmp"
+
+	# Gate 1: nothing of the old form may survive.
+	after=$(grep -c 'bool pairwise' "$tmp" || true)
+	[ "$after" -eq 0 ] || die "$after 'bool pairwise' line(s) survived the substitution"
+
+	# Gate 2: the substitution must be line-count neutral.  The patch emitter
+	# writes a context-free "@@ -0,0 +1,N @@" hunk, so any change in line count
+	# would silently desynchronise N and make the patch malformed.
+	nl_before=$(awk 'END{print NR}' "$F")
+	nl_after=$(awk 'END{print NR}' "$tmp")
+	[ "$nl_before" = "$nl_after" ] \
+		|| die "substitution changed the line count ($nl_before -> $nl_after); the hunk header would be wrong"
+
+	# Gate 3: each of the three ops must now carry the target's parameter form.
+	for fn in cfg80211_rtw_add_key cfg80211_rtw_get_key cfg80211_rtw_del_key; do
+		grep -A2 "static int $fn(" "$tmp" | grep -q 'enum nl80211_key_type key_type' \
+			|| die "$fn was not adapted to enum nl80211_key_type key_type"
+	done
+
+	cp "$tmp" "$F"
+	note "adapted $before signature line(s): bool pairwise -> enum nl80211_key_type key_type"
+	note "line count unchanged ($nl_before); all three key ops verified"
+fi
 
 # ---- 4. emit the patch ---------------------------------------------------
 echo "== emitting patch =="

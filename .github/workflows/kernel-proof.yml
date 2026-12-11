@@ -195,8 +195,23 @@ jobs:
         run: |
           set -euo pipefail
           KT=$(grep '^KERNEL_TREE=' prepare.log | cut -d= -f2)
-          make -C "$KT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-            modules -j"$(nproc)" 2>&1 | tail -60
+          mkdir -p out
+          # Log to a file, not `| tail -60`.  A parallel module build emits tens
+          # of thousands of lines, and the compile errors that explain a failure
+          # are not necessarily at the end of them.  Run 48683240165 kept its
+          # three cfg80211 errors only because they happened to land late; an
+          # error in an earlier translation unit would have been invisible.
+          # The whole log ships as an artifact either way.
+          if make -C "$KT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+               modules -j"$(nproc)" > out/build-modules.log 2>&1; then
+            tail -40 out/build-modules.log
+          else
+            echo "--- last 120 lines of build-modules.log ---"
+            tail -120 out/build-modules.log
+            exit 1
+          fi
+          gzip -f out/build-modules.log
+          ls -l out/
 
       - name: Assert r8723bs.ko exists
         run: |
@@ -205,8 +220,14 @@ jobs:
           KO=$(find "$KT" -name 'r8723bs.ko' -print -quit)
           [ -n "$KO" ] || {
             echo "FAIL: no r8723bs.ko — the backported driver did not build."
-            echo "      Fallback: re-run fetch-rtl8723bs.sh with"
-            echo "      RTL8723BS_BACKPORT_REF=v7.2 and re-push."
+            echo "      Do NOT reach for an older RTL8723BS_BACKPORT_REF: measured"
+            echo "      2026-12-11, v7.2 through 7.3.4 all declare the same"
+            echo "      'bool pairwise' cfg80211_ops, so an older source changes"
+            echo "      nothing against a v7.4-rc6 target.  The cfg80211 key-op"
+            echo "      adaptation lives in fetch-rtl8723bs.sh step 3b; it reads"
+            echo "      the TARGET header and rewrites the driver to match."
+            echo "      Read the full compiler output in the build-modules.log"
+            echo "      artifact (this job uploads out/ even on failure)."
             exit 1; }
           file "$KO"
           ls -l "$KO"
@@ -277,16 +298,33 @@ jobs:
           path: remix-mini-libreelec
 
       - name: Install host dependencies
+        # This job DOES run LibreELEC's own build system, so it needs LE's full
+        # host dependency set, not just a kernel-build set.  Same list and same
+        # provenance as build.yml: checkdeps' dep_map/file_map/perl_map plus the
+        # `*)`-branch additions (xfonts-utils, xsltproc) that DISTRO=ubuntu hits.
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential bison flex libssl-dev bc \
-            cpio kmod rsync unzip wget python3 git gettext gawk \
-            libncurses-dev zlib1g-dev xz-utils file
+          sudo apt-get install -y -qq \
+            build-essential bison flex libssl-dev bc cpio kmod rsync unzip zip \
+            wget curl python3 git gettext gawk diffutils bzip2 zstd lzop file \
+            xz-utils zlib1g-dev libc6-dev libncurses-dev \
+            gperf xsltproc rdfind patchutils xfonts-utils \
+            libjson-perl libparse-yapp-perl libxml-parser-perl
 
       - name: Clone LibreELEC and apply the overlay
         run: |
+          set -euo pipefail
           git init -q le
           git -C le remote add origin https://github.com/LibreELEC/LibreELEC.tv
+          # Same short-SHA guard as build.yml and ci_prepare_tree.sh: GitHub will
+          # not serve a short SHA over `git fetch --depth=1 origin <ref>`, and its
+          # error ("couldn't find remote ref") reads like a network fault.
+          case "$LE_REF" in
+            *[!0-9a-fA-F]*) : ;;
+            *) [ "${#LE_REF}" -eq 40 ] || {
+                 echo "::error::LE_REF '$LE_REF' is ${#LE_REF} hex chars, not a full 40-char SHA."
+                 exit 1; } ;;
+          esac
           git -C le fetch -q --depth=1 origin "$LE_REF"
           git -C le checkout -q FETCH_HEAD
           sh remix-mini-libreelec/overlay/tools/apply_overlay.sh le
@@ -294,10 +332,17 @@ jobs:
       - name: Build only the linux package
         # AGENTS.md: never run `make` / `make image` / `make release`
         # autonomously.  A single package build is the sanctioned test.
+        # Log to a file for the same reason as the modules job above.
         run: |
+          set -euo pipefail
           cd le
+          mkdir -p ../out
           PROJECT=Allwinner DEVICE=A64 ARCH=aarch64 UBOOT_SYSTEM=remix-mini \
-            ./scripts/build_mt linux 2>&1 | tail -120
+            ./scripts/build_mt linux > ../out/build-le-kernel.log 2>&1 \
+            || { echo "--- last 200 lines ---"; tail -200 ../out/build-le-kernel.log; exit 1; }
+          tail -40 ../out/build-le-kernel.log
+          gzip -f ../out/build-le-kernel.log
+          ls -l ../out/
 
       - name: Collect proof
         run: |
