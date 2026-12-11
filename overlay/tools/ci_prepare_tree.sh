@@ -185,22 +185,80 @@ if [ -n "${LINUX_SOURCE_TARBALL:-}" ]; then
 elif [ -n "${LINUX_SOURCE_TREE:-}" ] && [ -f "$LINUX_SOURCE_TREE/Makefile" ]; then
 	SRC_ORIGIN="pre-extracted tree ${LINUX_SOURCE_TREE}"
 else
-	SRC_ORIGIN="downloaded from $KERNEL_URL"
-	if [ ! -s "$TARBALL" ]; then
-		i=1
-		while [ "$i" -le 4 ]; do
+	# Primary: LE's own URL (its sha256 is comparable).  Fallback: GitHub's
+	# archive of the same tag — the tag exists (measured 2026-12-11 via
+	# `gh api repos/torvalds/linux/git/ref/tags/v7.4-rc6` -> c189fca9...;
+	# HEAD on the archive URL: 302 -> codeload -> 200).
+	#
+	# Why a fallback at all: kernel-proof run 48848796445 died here.  Its log
+	# showed "retry 1..4 (rc=0)" — the rc=0 was itself a bug (read below) —
+	# and each attempt burned ~3.5 min before failing at the connection level.
+	# Two defects compounded: no --connect-timeout, so curl sat on its ~300 s
+	# default connect timeout per attempt against a dead endpoint; and only 4
+	# rounds with 3-12 s sleeps, too few to ride out a transient outage.
+	# LE's own scripts/get_archive uses --connect-timeout 30 --retry 3 and 10
+	# rounds.  Its mirror (sources.libreelec.tv/mirror/linux/) does NOT carry
+	# this file (404 for linux-7.4-rc6.tar.gz, measured 2026-12-11 — the dir
+	# only holds sha-named snapshots), so GitHub is the useful fallback.
+	#
+	# A GitHub-downloaded tarball has a DIFFERENT sha256 than kernel.org's
+	# (different tar encoding, same commit).  Step 5b then reports SKIPPED
+	# with a warning — loudly, not silently — and step 5a's Makefile version
+	# check becomes the content gate.
+	KERNEL_URL_GH="https://github.com/torvalds/linux/archive/refs/tags/v${LINUX_VERSION}.tar.gz"
+	sha256_of() { # portable: Linux sha256sum, macOS/BSD shasum
+		if command -v sha256sum >/dev/null 2>&1; then
+			sha256sum "$1" | cut -d' ' -f1
+		else
+			shasum -a 256 "$1" | cut -d' ' -f1
+		fi
+	}
+	fetch_url() { # fetch_url <url> <attempts>
+		u=$1; n=$2; i=1
+		while [ "$i" -le "$n" ]; do
 			# -L is required: git.kernel.org/torvalds/t/ answers 301 and curl
 			# without -L writes a 0-byte file and reports success.
-			if curl -fsSL --retry 2 --retry-delay 3 --max-time 1800 -o "$TARBALL" \
-				"$KERNEL_URL"; then
-				break
+			if curl -fsSL --connect-timeout 30 --retry 2 --retry-delay 3 \
+					--max-time 1800 -o "$TARBALL" "$u"; then
+				return 0
+			else
+				# rc MUST be read inside the else branch.  After the whole
+				# if/fi, $? is the compound's own status — 0 whenever the
+				# condition failed and there is no else — which is what made
+				# run 48848796445 log "retry 1 (rc=0)" four times and hide
+				# the actual curl error.
+				note "attempt $i/$n failed for $u (curl rc=$?)"
+				rm -f "$TARBALL"  # curl may leave a partial file behind
 			fi
-			note "retry $i (rc=$?)"
 			i=$((i + 1))
-			sleep $((i * 3))
+			sleep $((i * 10))
 		done
+		return 1
+	}
+	SRC_ORIGIN="downloaded from $KERNEL_URL"
+	if [ -s "$TARBALL" ]; then
+		# The workdir already holds a tarball (local re-run; CI always
+		# starts empty).  Trust it only when its sha256 matches LE's
+		# declaration — a leftover PARTIAL download from a failed run is
+		# non-empty and would otherwise poison extraction.
+		if [ "$(sha256_of "$TARBALL")" = "$LINUX_SHA256" ]; then
+			note "cached tarball in workdir, sha256 re-verified — skipping download"
+		else
+			note "cached tarball failed sha256 — re-downloading"
+			rm -f "$TARBALL"
+		fi
 	fi
-	[ -s "$TARBALL" ] || die "cannot fetch $KERNEL_URL"
+	if [ ! -s "$TARBALL" ]; then
+		if fetch_url "$KERNEL_URL" 5; then
+			SRC_ORIGIN="downloaded from $KERNEL_URL"
+		elif fetch_url "$KERNEL_URL_GH" 3; then
+			SRC_ORIGIN="downloaded from $KERNEL_URL_GH"
+		else
+			die "cannot fetch linux-$LINUX_VERSION from $KERNEL_URL or $KERNEL_URL_GH"
+		fi
+	fi
+	[ -s "$TARBALL" ] || die "fetch reported success but $TARBALL is empty"
+	note "source : $SRC_ORIGIN"
 	note "fetched $(du -h "$TARBALL" | cut -f1)"
 fi
 
@@ -212,6 +270,21 @@ if [ -n "${LINUX_SOURCE_TREE:-}" ] && [ -f "$LINUX_SOURCE_TREE/Makefile" ]; then
 elif [ ! -d "$KERNEL_TREE" ]; then
 	[ -s "$TARBALL" ] || die "no tarball and no pre-extracted tree"
 	tar -xf "$TARBALL" -C "$WORK"
+	# kernel.org's snapshot extracts to linux-<ver>/; GitHub's tag archive
+	# names the top directory after the TAG, which may carry the v
+	# (linux-v<ver>/).  Normalize so KERNEL_TREE and every downstream path
+	# stay stable regardless of which origin we fetched from.
+	if [ ! -d "$WORK/linux-$LINUX_VERSION" ]; then
+		for d in "$WORK"/linux-*/; do
+			[ -d "$d" ] || continue
+			b=$(basename "$d")
+			if [ "$b" != "linux-$LINUX_VERSION" ]; then
+				mv "$d" "$WORK/linux-$LINUX_VERSION"
+				note "normalized $b/ -> linux-$LINUX_VERSION/"
+				break
+			fi
+		done
+	fi
 fi
 [ -f "$KERNEL_TREE/Makefile" ] || die "no kernel tree at $KERNEL_TREE"
 
