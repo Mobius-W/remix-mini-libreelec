@@ -1,0 +1,14 @@
+# Packages whose upstream host GitHub's runners cannot reach.
+#
+# Format: <pkgname><TAB 0x09><filename>
+#
+# The expected sha256 is deliberately NOT recorded here.  seed_sources.sh reads
+# PKG_SHA256 out of the package's own package.mk in the LibreELEC tree at run
+# time, so the expectation and the check come from one source and cannot drift
+# apart.  A manifest that carried its own hash would be a second, silent copy
+# that could be bumped without the recipe being bumped.
+#
+# Add a line only together with the measured evidence that the runner cannot
+# fetch the package (the failing run id and the curl error).  See the header of
+# seed_sources.sh for the busybox case.
+busybox	busybox-1.38.0.tar.bz2

@@ -248,6 +248,35 @@ jobs:
           PROJECT=Allwinner DEVICE=A64 ARCH=aarch64 UBOOT_SYSTEM=remix-mini \
             ./scripts/checkdeps
 
+      - name: Seed upstream tarballs the runner cannot reach
+        # WHY THIS STEP EXISTS — measured 2026-12-11, runs 48688201231 (minimal)
+        # and 48688206877 (full).  Both died at busybox:init (seq 69 of 79):
+        #
+        #   curl: (28) Failed to connect to busybox.net port 443 after 30002 ms
+        #
+        # five attempts each.  The URL is not dead — the same tarball was fetched
+        # and sha-verified from a developer machine that day — so this is runner
+        # egress, and retrying cannot fix it.
+        #
+        # LibreELEC's mirror fallback cannot either.  DISTRO_MIRROR
+        # (distributions/LibreELEC/options) is https://sources.libreelec.tv/mirror,
+        # whose /busybox/ directory stops at 1.31.1: verified 2026-12-11 by
+        # listing it and by probing 1.35.0 / 1.36.0 / 1.36.1 / 1.38.0 directly,
+        # all HTTP 404.  So PACKAGE_MIRROR (scripts/get_archive:23) can never
+        # answer for this package.
+        #
+        # The tarball is therefore vendored under vendor/sources/ and installed
+        # into le/sources/ together with the two stamp files scripts/get looks
+        # for.  seed_sources.sh reads PKG_SHA256 out of LE's own package.mk and
+        # refuses to install anything that does not match, so a stale or
+        # tampered seed fails the build instead of silently substituting source.
+        # Verified offline 2026-12-11: with the seed in place, LE's own
+        # _get_file_already_downloaded() (scripts/get_archive:4-11) returns 0 and
+        # the handler exits before any curl runs.
+        run: |
+          set -euo pipefail
+          sh remix-mini-libreelec/overlay/tools/seed_sources.sh le remix-mini-libreelec/vendor/sources
+
       - name: Build — minimal route (build_mt linux)
         if: env.PROFILE == 'minimal'
         run: |

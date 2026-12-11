@@ -191,6 +191,46 @@ jobs:
           make -C "$KT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             olddefconfig | tail -20
 
+      - name: Build vmlinux (modpost needs it)
+        # WHY THIS STEP EXISTS — measured 2026-12-11, run 48688169345.
+        #
+        # `make modules` on its own does NOT build vmlinux.  linux/Makefile:1750-1763
+        # only forces KBUILD_BUILTIN when CONFIG_MODVERSIONS or
+        # CONFIG_DEBUG_INFO_BTF_MODULES is set, and LE's Allwinner config sets
+        # neither (the build log said so verbatim: "Modules may not have
+        # dependencies or modversions.").  Without vmlinux.o, modpost cannot
+        # resolve any built-in symbol, so it emitted
+        #   WARNING: vmlinux.o is missing.
+        #   ERROR: modpost: fs/exfat/exfat.ko: symbol 'iomap_readahead' undefined!
+        #   ... and 21421 suppressed unresolved-symbol warnings
+        # then died at scripts/Makefile.modpost:147.
+        #
+        # Read that failure carefully before mis-reading it: the backported
+        # driver had ALREADY compiled and linked cleanly by then —
+        #   LD [M]  drivers/staging/rtl8723bs/r8723bs.o
+        # with zero rtl8723bs warnings.  The red was this job's own bug, not an
+        # overlay defect.  Building vmlinux first is what makes modpost able to
+        # answer, and it is also what LibreELEC itself does (it builds the whole
+        # kernel, not just modules).
+        #
+        # Two separate invocations rather than `make vmlinux modules`: with -j,
+        # make does not guarantee goal order, and modules must come after.
+        run: |
+          set -euo pipefail
+          KT=$(grep '^KERNEL_TREE=' prepare.log | cut -d= -f2)
+          mkdir -p out
+          if make -C "$KT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+               vmlinux -j"$(nproc)" > out/build-vmlinux.log 2>&1; then
+            tail -20 out/build-vmlinux.log
+          else
+            echo "--- last 120 lines of build-vmlinux.log ---"
+            tail -120 out/build-vmlinux.log
+            exit 1
+          fi
+          [ -f "$KT/vmlinux.o" ] || { echo "FAIL: vmlinux.o not produced"; exit 1; }
+          ls -l "$KT/vmlinux.o"
+          gzip -f out/build-vmlinux.log
+
       - name: Build modules
         run: |
           set -euo pipefail
@@ -208,6 +248,13 @@ jobs:
           else
             echo "--- last 120 lines of build-modules.log ---"
             tail -120 out/build-modules.log
+            exit 1
+          fi
+          # modpost must be silent about missing built-ins now that vmlinux.o
+          # exists.  Assert it rather than trusting a zero exit code: a future
+          # config change could reintroduce the warning without failing the build.
+          if grep -q 'vmlinux.o is missing' out/build-modules.log; then
+            echo "FAIL: modpost still ran without vmlinux.o — the vmlinux step above did not take effect"
             exit 1
           fi
           gzip -f out/build-modules.log
@@ -328,6 +375,17 @@ jobs:
           git -C le fetch -q --depth=1 origin "$LE_REF"
           git -C le checkout -q FETCH_HEAD
           sh remix-mini-libreelec/overlay/tools/apply_overlay.sh le
+
+      - name: Seed upstream tarballs the runner cannot reach
+        # Same blocker as build.yml: busybox.net is unreachable from GitHub's
+        # runners (measured 2026-12-11, runs 48688201231/48688206877 — curl
+        # connect timeout, 5 attempts), and LE's mirror stops at busybox 1.31.1.
+        # This job runs build_mt linux, which pulls busybox like any other
+        # route, so it needs the vendored tarball too.  See build.yml's step
+        # and seed_sources.sh's header for the full evidence chain.
+        run: |
+          set -euo pipefail
+          sh remix-mini-libreelec/overlay/tools/seed_sources.sh le remix-mini-libreelec/vendor/sources
 
       - name: Build only the linux package
         # AGENTS.md: never run `make` / `make image` / `make release`
