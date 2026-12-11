@@ -28,9 +28,9 @@ on:
   workflow_dispatch:
     inputs:
       le_ref:
-        description: LibreELEC revision to build against
+        description: LibreELEC revision to build against (full 40-char SHA — GitHub will not fetch a short one)
         type: string
-        default: b20f387
+        default: b20f387f9f6306f3d355cafe52e83e8534be9afc
       build_le_kernel:
         description: Also run LibreELEC's own toolchain + build_mt linux (hours, ~15 GB)
         type: boolean
@@ -44,7 +44,10 @@ permissions:
   contents: read
 
 env:
-  LE_REF: ${{ inputs.le_ref || 'b20f387' }}
+  # Full SHA, not the 7-char prefix: GitHub refuses `git fetch --depth=1 origin
+  # b20f387` with "couldn't find remote ref", which cost a whole CI run on
+  # 2026-12-11 (run 48682630268) before the cause was visible.
+  LE_REF: ${{ inputs.le_ref || 'b20f387f9f6306f3d355cafe52e83e8534be9afc' }}
   KERNEL_TREE_NAME: linux-7.4-rc6
 
 jobs:
@@ -70,6 +73,12 @@ jobs:
 
       - name: Prepare the LibreELEC kernel tree
         run: |
+          # pipefail is load-bearing.  Without it `... | tee prepare.log`
+          # reports tee's status (always 0), so ci_prepare_tree.sh dying on an
+          # unfetchable ref was swallowed and the job only failed one step later
+          # at "Resolve config" with a bare "exit code 1" and no cause — measured
+          # on run 48682630268, 2026-12-11.
+          set -euo pipefail
           bash remix-mini-libreelec/overlay/tools/ci_prepare_tree.sh \
             "$RUNNER_TEMP/tree" "$LE_REF" | tee prepare.log
           # the script prints these last; grab them from the log so a failure
@@ -169,6 +178,8 @@ jobs:
 
       - name: Prepare the LibreELEC kernel tree
         run: |
+          # pipefail is load-bearing — see the same guard in the dtb job above.
+          set -euo pipefail
           bash remix-mini-libreelec/overlay/tools/ci_prepare_tree.sh \
             "$RUNNER_TEMP/tree" "$LE_REF" | tee prepare.log
           tail -2 prepare.log

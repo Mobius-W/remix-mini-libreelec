@@ -48,9 +48,9 @@ on:
           - minimal
           - full
       le_ref:
-        description: LibreELEC revision to build against
+        description: LibreELEC revision to build against (full 40-char SHA — GitHub will not fetch a short one)
         type: string
-        default: b20f387
+        default: b20f387f9f6306f3d355cafe52e83e8534be9afc
 
 permissions:
   # contents: write is required, not optional: a new repo's default
@@ -59,7 +59,9 @@ permissions:
   contents: write
 
 env:
-  LE_REF: ${{ inputs.le_ref || 'b20f387' }}
+  # Full SHA, not the 7-char prefix: GitHub refuses `git fetch --depth=1 origin
+  # b20f387` with "couldn't find remote ref".  Measured 2026-12-11.
+  LE_REF: ${{ inputs.le_ref || 'b20f387f9f6306f3d355cafe52e83e8534be9afc' }}
   PROFILE: ${{ inputs.profile || 'minimal' }}
 
 jobs:
@@ -186,6 +188,15 @@ jobs:
           set -euo pipefail
           git init -q le
           git -C le remote add origin https://github.com/LibreELEC/LibreELEC.tv
+          # Same guard as ci_prepare_tree.sh: an all-hex ref shorter than 40
+          # chars is a short SHA, and GitHub will not serve it.  Say so here
+          # rather than letting "couldn't find remote ref" imply a network fault.
+          case "$LE_REF" in
+            *[!0-9a-fA-F]*) : ;;
+            *) [ "${#LE_REF}" -eq 40 ] || {
+                 echo "::error::LE_REF '$LE_REF' is ${#LE_REF} hex chars, not a full 40-char SHA; GitHub rejects short SHAs on fetch."
+                 exit 1; } ;;
+          esac
           git -C le fetch -q --depth=1 origin "$LE_REF"
           git -C le checkout -q FETCH_HEAD
           sh remix-mini-libreelec/overlay/tools/apply_overlay.sh le

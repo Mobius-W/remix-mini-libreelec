@@ -49,7 +49,14 @@
 set -euo pipefail
 
 WORK=${1:?usage: ci_prepare_tree.sh <workdir> [le-ref]}
-LE_REF=${2:-b20f387}
+# Full 40-char SHA, deliberately.  GitHub does not serve an arbitrary SHORT sha
+# over `git fetch --depth=1 origin <ref>`: measured 2026-12-11, fetching
+# "b20f387" from LibreELEC.tv returns `fatal: couldn't find remote ref b20f387`
+# while fetching the full "b20f387f9f6306f3d355cafe52e83e8534be9afc" succeeds.
+# This script's previous default was the short form, so every CI run died here
+# and the failure surfaced one step later (the workflow piped this script into
+# `tee` without pipefail, which hid the exit status).  Both halves are fixed.
+LE_REF=${2:-b20f387f9f6306f3d355cafe52e83e8534be9afc}
 
 PROJECT=Allwinner
 DEVICE=A64
@@ -72,6 +79,22 @@ if [ ! -d "$LE/.git" ]; then
 	# A specific SHA, not master: the overlay's audit line numbers in
 	# overlay/kernel/linux.aarch64.conf.fragment are only valid at a known
 	# revision, and "it built on master yesterday" proves nothing.
+	#
+	# Pre-flight guard.  GitHub will not serve a SHORT sha here, and the error
+	# it gives ("couldn't find remote ref <sha>") does not say why, so the
+	# natural next move is to suspect the network or the repo.  Catch the
+	# actual cause where it is knowable: an all-hex ref that is not 40 chars.
+	# A ref containing any non-hex character is a branch or tag and is fine.
+	case "$LE_REF" in
+	*[!0-9a-fA-F]*)
+		: ;;
+	*)
+		reflen=${#LE_REF}
+		if [ "$reflen" -ne 40 ]; then
+			die "LE_REF '$LE_REF' is $reflen hex chars, not a full 40-char SHA. GitHub rejects short SHAs on 'git fetch --depth=1 origin <ref>'; pass the full SHA (this revision is b20f387f9f6306f3d355cafe52e83e8534be9afc)."
+		fi
+		;;
+	esac
 	git -C "$LE" fetch -q --depth=1 origin "$LE_REF" \
 		|| die "cannot fetch $LE_REF from LibreELEC.tv"
 	git -C "$LE" checkout -q FETCH_HEAD
