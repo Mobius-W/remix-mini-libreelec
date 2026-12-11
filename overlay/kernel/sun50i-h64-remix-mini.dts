@@ -1,0 +1,678 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+// Copyright (c) 2023 ARM Ltd.
+//
+// Jide Remix mini (RM1G) — Allwinner H64 (= A64 relabel), sun50iw1p1.
+//
+// Provenance: TWO sources, and this file is the merge of both.
+//
+//   (a) upstream mainline ALREADY has a board file for this hardware:
+//       arch/arm64/boot/dts/allwinner/sun50i-h64-remix-mini-pc.dts
+//       (model "Remix Mini PC", compatible "jide,remix-mini-pc").  Verified
+//       2026-12-10 against the authoritative source, not against a local
+//       tarball: `gh api repos/torvalds/linux/contents/<path>?ref=v7.4-rc6`
+//       reports 6514 B / blob sha1 ce90327e1b2e8b15c9ca2a625f0fc6d9d4afdfef,
+//       and the copy in our v7.4-rc6 tree hashes to exactly that.  The whole
+//       PMIC / regulator / codec / mmc / wifi / uart map below is inherited
+//       from that file — upstream already asserts those values for this SoC
+//       board, which is stronger evidence than the Armbian port alone.
+//
+//   (b) the on-device-verified Armbian board DTS
+//       remix-mini-armbian/armbian/userpatches/kernel/archive/sunxi-6.18/dt_64/
+//           sun50i-h64-remix-mini.dts
+//       which is where the things upstream does NOT have come from: the 320 MiB
+//       CMA pool, the AC200 CKI_24M PWM clock (PL10), the AC200 mfd@10 node with
+//       its ephy_ctl clock/reset provider, the EMAC<->EPHY RMII wiring under
+//       &mdio, and the HDMI audio description.
+//
+// Adapted to the LibreELEC Allwinner kernel (v7.4-rc6 base + the
+// projects/Allwinner/patches/linux series).  Every adaptation is called out
+// inline with an "LE:" marker so the delta stays auditable.  Do NOT "tidy"
+// these away.
+//
+// Naming: kept as sun50i-h64-remix-mini (not sun50i-a64-remix-mini) so the DTB
+// name matches the artifacts already shipped by remix-mini-ums-uboot
+// (uboot-toc0-dtb.bin is built with CONFIG_DEFAULT_DEVICE_TREE=
+// "sun50i-h64-remix-mini") and the existing flashing/verification tooling keeps
+// working unchanged.  That name is NOT taken upstream — the same API call 404s
+// for sun50i-h64-remix-mini.dts at v7.4-rc6 — so there is no collision with the
+// -pc file, and both DTBs can coexist in one tree.  Measured delta, structural
+// and phandle-normalised: docs/upstream-pc-vs-overlay.diff (strictly additive;
+// zero nodes dropped from the upstream file).
+
+// dtc REQUIRES this directive and does not warn without it.  From this tree's
+// own scripts/dtc/dtc-parser.y:
+//     sourcefile:  headers memreserves devicetree
+//     headers:     header | header headers        (header = DT_V1 ';')
+// `headers` can never be empty, so the parser chokes on the first token it
+// actually sees — the `/` of the included dtsi's `/ {` — and reports it far
+// from the cause:
+//     Error: arch/arm64/boot/dts/allwinner/sun50i-a64.dtsi:16.1-2 syntax error
+//     FATAL ERROR: Unable to parse input tree
+// Measured 2026-12-10 against the real v7.4-rc6 tree (this file was missing
+// the directive and failed exactly that way; adding it made the DTB build).
+//
+// Trap worth knowing: some upstream board files carry no `/dts-v1/;` of their
+// own and still compile — sun50i-a64-pine64-lts.dts is one — because it
+// includes a base **.dts** (sun50i-a64-sopine-baseboard.dts, which has it on
+// its line 6).  This file includes only .dtsi, and no .dtsi carries it, so the
+// directive has to be right here.
+/dts-v1/;
+
+#include "sun50i-a64.dtsi"
+#include "sun50i-a64-cpu-opp.dtsi"
+
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	model = "Remix mini";
+	compatible = "jide,remix-mini", "allwinner,sun50i-h64",
+		     "allwinner,sun50i-a64";
+
+	/*
+	 * 320 MiB CMA pool.  The 64 MiB kernel default is not enough for
+	 * Kodi/GBM on this 2 GiB board: at 1080p DRM_IOCTL_MODE_CREATE_DUMB
+	 * fails and the UI never comes up.  Verified on-device 2026-12-05.
+	 *
+	 * IMPORTANT: the cell counts here MUST match the root node's
+	 * #address-cells/#size-cells (both 1 on sun50i/A64).  Using 2/2 makes
+	 * __reserved_mem_check_root() reject the whole node with
+	 * "unsupported node format, ignoring" and silently falls back to the
+	 * 64 MiB kernel default CMA.
+	 *
+	 * LE: on LibreELEC's v7.4-rc6 base a rejected node falls back to
+	 * CONFIG_CMA_SIZE_MBYTES = 384 (projects/Allwinner/linux/
+	 * linux.aarch64.conf:7858), which is BIGGER than the 320 MiB we need —
+	 * so the board would still boot and the failure would be invisible.
+	 * Do not treat "it came up" as proof; check instead:
+	 *     dmesg | grep -i 'created CMA memory pool'   ->  expect "size 320 MiB"
+	 * 384 MiB means the node was rejected; no line at all means
+	 * CONFIG_CMA / CONFIG_DMA_CMA are off.  Nothing on the LE side injects a
+	 * "cma=" boot argument, which would otherwise override this node.
+	 * Full write-up: docs/移植对照表.md §2.5.
+	 */
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x14000000>;
+			alignment = <0x200000>;
+			linux,cma-default;
+		};
+	};
+
+	/*
+	 * LE: the Armbian original also had "ethernet1 = &rtl8723bs".  That is
+	 * an Armbian interface-naming artifact; LibreELEC uses systemd/udev
+	 * naming and the alias has no effect here.  Dropped on purpose.
+	 */
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	hdmi-connector {
+		compatible = "hdmi-connector";
+		type = "a";
+
+		port {
+			hdmi_con_in: endpoint {
+				remote-endpoint = <&hdmi_out_con>;
+			};
+		};
+	};
+
+	/*
+	 * LE: the Armbian original carried a disabled simple-audio-card node
+	 * "hdmi-sound" as a trap marker (it registers a card but never makes
+	 * sound on this SoC).  LibreELEC does not use simple-audio-card for
+	 * HDMI on A64 at all — it uses jernej's sunxi HDMI machine driver
+	 * (CONFIG_SND_SOC_SUNXI_HDMI) bound to the "hdmi_sound" node that
+	 * projects/Allwinner/patches/linux/0507 injects into sun50i-a64.dtsi.
+	 * See the &hdmi_sound block at the bottom of this file.
+	 */
+
+	reg_vcc5v: regulator-5v {
+		/* board wide 5V supply directly from the DC input */
+		compatible = "regulator-fixed";
+		regulator-name = "vcc-5v";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-always-on;
+	};
+
+	wifi_pwrseq: pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&r_pio 0 2 GPIO_ACTIVE_LOW>; /* PL2 */
+		post-power-on-delay-ms = <200>;
+	};
+
+	/*
+	 * The AC200 has no internal 24 MHz oscillator.  The factory BSP clocks
+	 * CKI_24M from R_PWM channel 0 on PL10 (pwm_request(16)).  A 42 ns
+	 * period selects the 24 MHz bypass clock in the sun4i PWM driver.
+	 * Verified on-device under Armbian (sunxi-6.18) 2026-12, see
+	 * remix-mini-armbian/.../dt_64/sun50i-h64-remix-mini.dts — the node and
+	 * the numbers below are a verbatim port of that file (label renamed
+	 * ac200_clk -> ac200_pwm_clk to match LibreELEC's H616 spelling).
+	 *
+	 * LE: the bypass is NOT provided by LibreELEC's patch series here, and
+	 * that is worth stating precisely because the H616 precedent looks
+	 * similar but runs through a different driver.  Measured 2026-12-09
+	 * against v7.4-rc6 + the projects/Allwinner/patches/linux series:
+	 *
+	 *   * a64.dtsi r_pwm is "allwinner,sun50i-a64-pwm", "allwinner,sun5i-a13-pwm"
+	 *     -> matched by drivers/pwm/pwm-sun4i.c, variant sun50i_a64_pwm_data,
+	 *        which sets .has_direct_mod_clk_output = true and .npwm = 1.
+	 *        That is mainline code; no LE patch is involved.
+	 *   * sun4i_pwm_calculate() sets bypass when
+	 *         period*clk_rate >= 1e9  &&  period*clk_rate < 2e9
+	 *         && duty_cycle*clk_rate*2 >= 1e9
+	 *     with clk_rate = osc24M = 24 MHz (r_pwm's clocks), period = 42 ns,
+	 *     duty = period/2 = 21 ns (clk-pwm.c: pwm_set_relative_duty_cycle(...,1,2)):
+	 *         42e-9 * 24e6     = 1.008   -> in [1, 2)   OK
+	 *         21e-9 * 24e6 * 2 = 1.008   -> >= 1        OK
+	 *     => sun4i_pwm_apply() sets PWM_BYPASS for channel 0 and routes
+	 *        osc24M straight to the pin.  Channel 0 only, since npwm = 1.
+	 *   * r_pwm_pin is PL10 / function "s_pwm" (a64.dtsi), i.e. the same pad
+	 *     the factory BSP drives — the Armbian root cause carries over.
+	 *   * clk-pwm.c rejects a clock-frequency that disagrees with the PWM
+	 *     period unless it equals NSEC_PER_SEC/rate or DIV_ROUND_UP of it:
+	 *     1e9/24e6 = 41, DIV_ROUND_UP(1e9, 24e6) = 42, and pwms says 42,
+	 *     so "clock-frequency does not match PWM period" is NOT triggered.
+	 *     Keeping 42 (not 41) is therefore load-bearing.
+	 *   * CONFIG_COMMON_CLK_PWM=y and CONFIG_PWM_SUN4I=y are already in
+	 *     projects/Allwinner/linux/linux.aarch64.conf (:6132 and :7020).
+	 *
+	 * By contrast LibreELEC's H616 AC200 boards (patches 0715/0716) get the
+	 * same effect through drivers/pwm/pwm-sun20i.c — a file that does not
+	 * exist at v7.4-rc6 and is created by LE patch 0712, with the bypass
+	 * added by 0715.  Different driver, same trick, same 42 ns.  Do not
+	 * "fix" the A64 node to match 0716; it would point at a controller that
+	 * does not exist on this SoC.
+	 */
+	ac200_pwm_clk: ac200-clock {
+		compatible = "pwm-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+		pwms = <&r_pwm 0 42 0>;
+		status = "okay";
+	};
+};
+
+/* ------------------------------------------------------------------ */
+/* Analog audio path #1: 3.5 mm jack, SoC-internal sun8i codec         */
+/* ------------------------------------------------------------------ */
+
+&codec {
+	status = "okay";
+};
+
+&codec_analog {
+	cpvdd-supply = <&reg_eldo1>;
+	status = "okay";
+};
+
+&dai {
+	status = "okay";
+};
+
+&sound {
+	simple-audio-card,aux-devs = <&codec_analog>;
+	simple-audio-card,widgets = "Microphone", "Microphone Jack",
+				    "Headphone", "Headphone Jack";
+	simple-audio-card,routing =
+			"Left DAC", "DACL",
+			"Right DAC", "DACR",
+			"Headphone Jack", "HP",
+			"ADCL", "Left ADC",
+			"ADCR", "Right ADC",
+			"MIC2", "Microphone Jack";
+	status = "okay";
+};
+
+/* ------------------------------------------------------------------ */
+/* Power / PMIC                                                        */
+/* ------------------------------------------------------------------ */
+
+&cpu0 {
+	cpu-supply = <&reg_dcdc2>;
+};
+
+&cpu1 {
+	cpu-supply = <&reg_dcdc2>;
+};
+
+&cpu2 {
+	cpu-supply = <&reg_dcdc2>;
+};
+
+&cpu3 {
+	cpu-supply = <&reg_dcdc2>;
+};
+
+&de {
+	status = "okay";
+};
+
+&ehci0 {
+	status = "okay";
+};
+
+&ehci1 {
+	status = "okay";
+};
+
+&hdmi {
+	hvcc-supply = <&reg_dldo1>;
+	status = "okay";
+};
+
+&hdmi_out {
+	hdmi_out_con: endpoint {
+		remote-endpoint = <&hdmi_con_in>;
+	};
+};
+
+/* Connects to the AC200 chip */
+&i2c0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c0_pins>;
+	status = "okay";
+};
+
+&i2c0_pins {
+	bias-pull-up;
+};
+
+/*
+ * X-Powers AC200 (fast ethernet PHY + codec) @ I2C0 0x10.
+ *
+ * LE: written in LibreELEC's AC200 idiom (see
+ * projects/Allwinner/patches/linux/0716-arm64-dts-allwinner-h616-Add-the-
+ * AC200-companion.patch), NOT in the Armbian "ethernet-phy-package" idiom.
+ * Reason: LE's driver stack (CONFIG_MFD_AC200 + CONFIG_MFD_AC200_EPHY_CTL +
+ * CONFIG_AC200_PHY + CONFIG_XPOWERS_ACX00_PHY) expects ac200_ephy_ctl to act
+ * as the clock/reset provider for the mdio PHY child.  The Armbian tree uses
+ * a different, single-file MFD driver, so copying its DTS verbatim here would
+ * bind nothing.
+ *
+ * INTB is not connected on Remix mini, so no interrupts-extended / WoL.
+ */
+&i2c0 {
+	ac200: mfd@10 {
+		compatible = "x-powers,ac200";
+		reg = <0x10>;
+		clocks = <&ac200_pwm_clk>;
+		clock-names = "rclk";
+		status = "okay";
+
+		ac200_ephy_ctl: ethernet-phy-control {
+			compatible = "x-powers,ac200-ephy-ctl";
+			#clock-cells = <0>;
+			#reset-cells = <0>;
+			phy-mode = "rmii";
+			x-powers,phy-address = <1>;
+			status = "okay";
+		};
+
+		/*
+		 * The AC200's own codec is NOT used on this board: the 3.5 mm
+		 * jack is driven by the SoC-internal sun8i codec above
+		 * (&codec / &sound).  Left disabled so the two audio paths do
+		 * not fight over i2s2.  Verified configuration on Armbian
+		 * 2026-12-07 ("结项报告-12-07-双音频通路修复").
+		 */
+		ac200_codec: codec {
+			#sound-dai-cells = <0>;
+			compatible = "x-powers,ac200-codec";
+			status = "disabled";
+		};
+	};
+};
+
+/* ------------------------------------------------------------------ */
+/* Storage / Wi-Fi                                                     */
+/* ------------------------------------------------------------------ */
+
+&mmc0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mmc0_pins>;
+	vmmc-supply = <&reg_dcdc1>;
+	cd-gpios = <&pio 5 6 GPIO_ACTIVE_LOW>;
+	disable-wp;
+	bus-width = <4>;
+	status = "okay";
+};
+
+/*
+ * Wi-Fi: RTL8723BS on SDIO (mmc1).
+ *
+ * LE: the in-kernel driver for this chip lived in drivers/staging/rtl8723bs/
+ * and was REMOVED from mainline between v7.2 and v7.4-rc6 — which is the base
+ * of LibreELEC's Allwinner kernel.  The overlay therefore backports the whole
+ * staging directory (overlay/tools/fetch-rtl8723bs.sh, run by CI) and adds
+ * CONFIG_RTL8723BS=m.  Until that backport lands and compiles, this board has
+ * no Wi-Fi on LibreELEC; wired Ethernet (AC200 EPHY) is the working path.
+ *
+ * Runtime note carried over from the Android work: RTL8723BS needs
+ * pmf=0 / ieee80211w=0 in wpa_supplicant, else "Failed to configure IGTK".
+ */
+&mmc1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mmc1_pins>;
+	vmmc-supply = <&reg_aldo1>;
+	vqmmc-supply = <&reg_dldo4>;
+	mmc-pwrseq = <&wifi_pwrseq>;
+	bus-width = <4>;
+	non-removable;
+	status = "okay";
+
+	rtl8723bs: wifi@1 {
+		reg = <1>;
+		interrupt-parent = <&r_pio>;
+		interrupts = <0 3 IRQ_TYPE_LEVEL_LOW>; /* PL3 */
+		interrupt-names = "host-wake";
+	};
+};
+
+&mmc2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mmc2_pins>, <&mmc2_ds_pin>;
+	vmmc-supply = <&reg_dcdc1>;
+	vqmmc-supply = <&reg_eldo1>;
+	bus-width = <8>;
+	non-removable;
+	mmc-hs200-1_8v;
+	mmc-hs400-1_8v;
+	cap-mmc-hw-reset;
+	status = "okay";
+};
+
+&ohci0 {
+	status = "okay";
+};
+
+&ohci1 {
+	status = "okay";
+};
+
+/* ------------------------------------------------------------------ */
+/* Pin control / R_PIO / RSB PMIC                                      */
+/* ------------------------------------------------------------------ */
+
+&pio {
+	vcc-pb-supply = <&reg_dcdc1>;
+	vcc-pc-supply = <&reg_dcdc1>;
+	vcc-pd-supply = <&reg_dcdc1>;
+	vcc-pe-supply = <&reg_dcdc1>;
+	vcc-pf-supply = <&reg_dcdc1>;
+	vcc-pg-supply = <&reg_dldo4>;
+	vcc-ph-supply = <&reg_dcdc1>;
+};
+
+&r_ir {
+	status = "okay";
+};
+
+/* Feeds ac200_pwm_clk (CKI_24M on PL10). */
+&r_pwm {
+	status = "okay";
+};
+
+&r_pio {
+	/*
+	 * We cannot add that supply for now since it would create a circular
+	 * dependency between pinctrl, the regulator and the RSB Bus.
+	 *
+	 * vcc-pl-supply = <&reg_aldo2>;
+	 */
+};
+
+&r_rsb {
+	status = "okay";
+
+	axp803: pmic@3a3 {
+		compatible = "x-powers,axp803";
+		reg = <0x3a3>;
+		interrupt-parent = <&r_intc>;
+		interrupts = <GIC_SPI 32 IRQ_TYPE_LEVEL_LOW>;
+		x-powers,drive-vbus-en;
+
+		vin1-supply = <&reg_vcc5v>;
+		vin2-supply = <&reg_vcc5v>;
+		vin3-supply = <&reg_vcc5v>;
+		vin5-supply = <&reg_vcc5v>;
+		vin6-supply = <&reg_vcc5v>;
+		aldoin-supply = <&reg_vcc5v>;
+		dldoin-supply = <&reg_vcc5v>;
+		eldoin-supply = <&reg_vcc5v>;
+		fldoin-supply = <&reg_vcc5v>;
+		drivevbus-supply = <&reg_vcc5v>;
+		ips-supply = <&reg_vcc5v>;
+
+		status = "okay";
+	};
+};
+
+#include "axp803.dtsi"
+
+&ac_power_supply {
+	status = "okay";
+};
+
+&reg_dcdc1 {
+	regulator-always-on;
+	regulator-min-microvolt = <3300000>;
+	regulator-max-microvolt = <3300000>;
+	regulator-name = "vcc-3v3";
+};
+
+&reg_dcdc2 {
+	regulator-always-on;
+	regulator-min-microvolt = <1040000>;
+	regulator-max-microvolt = <1300000>;
+	regulator-name = "vdd-cpux";
+};
+
+/* DCDC3 is polyphased with DCDC2 */
+
+&reg_dcdc5 {
+	regulator-always-on;
+	regulator-min-microvolt = <1500000>;
+	regulator-max-microvolt = <1500000>;
+	regulator-name = "vcc-dram";
+};
+
+/* Deviates from the reset default of 1.1V. */
+&reg_dcdc6 {
+	regulator-always-on;
+	regulator-min-microvolt = <1200000>;
+	regulator-max-microvolt = <1200000>;
+	regulator-name = "vdd-sys";
+};
+
+&reg_aldo1 {
+	regulator-min-microvolt = <3300000>;
+	regulator-max-microvolt = <3300000>;
+	regulator-name = "vcc-wifi";
+};
+
+&reg_aldo2 {
+	/* Specifying R_PIO consumer would create circular dependency. */
+	regulator-always-on;
+	regulator-min-microvolt = <3300000>;
+	regulator-max-microvolt = <3300000>;
+	regulator-name = "vcc-pl";
+};
+
+&reg_aldo3 {
+	regulator-always-on;
+	regulator-min-microvolt = <3000000>;
+	regulator-max-microvolt = <3000000>;
+	regulator-name = "vcc-pll-avcc";
+};
+
+/* AC200 / HDMI power supply */
+&reg_dldo1 {
+	regulator-always-on;
+	regulator-min-microvolt = <3300000>;
+	regulator-max-microvolt = <3300000>;
+	regulator-name = "vcc-ave-33";
+};
+
+&reg_dldo4 {
+	regulator-min-microvolt = <3300000>;
+	regulator-max-microvolt = <3300000>;
+	regulator-name = "vcc-wifi-io";
+};
+
+&reg_drivevbus {
+	regulator-name = "usb0-vbus";
+	status = "okay";
+};
+
+&reg_eldo1 {
+	regulator-always-on;
+	regulator-min-microvolt = <1800000>;
+	regulator-max-microvolt = <1800000>;
+	regulator-name = "vcc-cpvdd-dram-emmc";
+};
+
+/* Supplies the arisc management core, needed by TF-A to power off cores. */
+&reg_fldo2 {
+	regulator-always-on;
+	regulator-min-microvolt = <1100000>;
+	regulator-max-microvolt = <1100000>;
+	regulator-name = "vdd-cpus";
+};
+
+&reg_rtc_ldo {
+	regulator-name = "vcc-rtc";
+};
+
+&simplefb_hdmi {
+	vcc-hdmi-supply = <&reg_dcdc1>;
+};
+
+/* ------------------------------------------------------------------ */
+/* Serial / Bluetooth                                                  */
+/* ------------------------------------------------------------------ */
+
+/* On the (unpopulated) UART pads. */
+&uart0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_pb_pins>;
+	status = "okay";
+};
+
+&uart1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart1_pins>, <&uart1_rts_cts_pins>;
+	uart-has-rtscts;
+	status = "okay";
+
+	bluetooth {
+		compatible = "realtek,rtl8723bs-bt";
+		enable-gpios = <&r_pio 0 4 GPIO_ACTIVE_HIGH>; /* PL4 */
+		max-speed = <1500000>;
+	};
+};
+
+/* ------------------------------------------------------------------ */
+/* USB                                                                 */
+/* ------------------------------------------------------------------ */
+
+&usb_otg {
+	dr_mode = "host";
+	status = "okay";
+};
+
+&usbphy {
+	usb0_vbus-supply = <&reg_drivevbus>;
+	usb1_vbus-supply = <&reg_drivevbus>;
+	status = "okay";
+};
+
+/* ------------------------------------------------------------------ */
+/* Ethernet: A64 EMAC (GMAC@1c30000) <-> AC200 EPHY over RMII          */
+/* ------------------------------------------------------------------ */
+
+&emac {
+	pinctrl-names = "default";
+	pinctrl-0 = <&rmii_pins>;
+	phy-mode = "rmii";
+	phy-handle = <&ac200_ephy>;
+	/*
+	 * The H616-family SID workaround sees zero SID bytes on this board and
+	 * otherwise defers forever.  Keep the fixed address derived from the
+	 * Wi-Fi MAC (58:63:56:da:56:63) for stable networking.
+	 */
+	mac-address = [58 63 56 da 56 64];
+	status = "okay";
+};
+
+&mdio {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	ac200_ephy: ethernet-phy@1 {
+		compatible = "ethernet-phy-id0044.1400",
+			     "ethernet-phy-ieee802.3-c22";
+		reg = <1>;
+		clocks = <&ac200_ephy_ctl>;
+		resets = <&ac200_ephy_ctl>;
+		reset-names = "phy";
+		reset-assert-us = <10000>;
+		reset-deassert-us = <50000>;
+	};
+};
+
+/* ------------------------------------------------------------------ */
+/* Audio path #2: HDMI audio                                           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * LE: this is the big divergence from the Armbian original.
+ *
+ * Armbian (megous hdmi-audio-6.18 patch 0012) injects a "sound_hdmi" node
+ * with compatible "allwinner,sun9i-a80-hdmi-audio" and binds the
+ * sun9i-hdmi-audio machine driver; that combination is what made HDMI sound
+ * work on this board, verified on-device 2026-12-07 (card1 "sun9ihdmi",
+ * `aplay -D plughw:1,0` rc=0, audible).  That driver is NOT in mainline
+ * (sound/soc/sunxi/sun9i-hdmi-audio.c 404s at both v6.18 and v7.4-rc6) — it
+ * only exists inside Armbian's sunxi tree.
+ *
+ * LibreELEC instead uses jernej's sunxi HDMI machine driver:
+ *   patches/linux/0503  ASoC:sunxi: add HDMI audio machine driver
+ *   patches/linux/0507  injects "hdmi_sound" into sun50i-a64.dtsi
+ *                       (compatible allwinner,sun8i-a83t-hdmi-audio,
+ *                        audio-cpu = <&i2s2>, audio-codec = <&hdmi>)
+ *                       and adds #sound-dai-cells = <0> to &hdmi
+ *   patches/linux/0510  enables &hdmi_sound + &i2s2 on every board with HDMI,
+ *                       including the A64 sun50i-a64-orangepi-win.dts
+ *   CONFIG_SND_SOC_SUNXI_HDMI=y  (already in linux.aarch64.conf)
+ *
+ * Both descriptions claim the same i2s2 + hdmi DAI pair, so only ONE may be
+ * enabled.  Default here is the LE-native one, because it needs no new driver
+ * and has in-tree precedent on an A64 board.
+ *
+ * IF HDMI IS SILENT ON DEVICE, switch to the Armbian-proven description:
+ *   1. set hdmi_sound status = "disabled" below
+ *   2. add the sound_hdmi node + CONFIG_SND_SUN9I_HDMI_AUDIO to the kernel
+ *      (the driver has to be ported from Armbian's tree — it is not upstream)
+ * See docs/移植对照表.md §HDMI 音频 for the exact fallback recipe.
+ */
+&hdmi_sound {
+	status = "okay";
+};
+
+&i2s2 {
+	status = "okay";
+};

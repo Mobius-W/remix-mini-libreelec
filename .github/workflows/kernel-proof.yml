@@ -1,0 +1,307 @@
+name: kernel-proof
+
+# Proves the Remix mini LibreELEC overlay actually builds.
+#
+# WHAT THIS ANSWERS
+# -----------------
+# The overlay is three claims, and only a real kernel tree can settle them:
+#   1. LE's Allwinner patch series + our 9000/9010 apply cleanly to the base
+#      LE really builds (v7.4-rc6, sha256-checked).
+#   2. Our board DTS passes dtc and produces a DTB with the nodes we need.
+#   3. The backported RTL8723BS staging driver COMPILES against v7.4-rc6's
+#      cfg80211/mac80211 — the one thing the backport script explicitly does
+#      not prove (it only proves the patch applies).
+#
+# WHAT THIS DOES NOT DO
+# ---------------------
+# It never runs `make image` / `make release`.  LibreELEC's AGENTS.md is
+# explicit that full image builds take hours and tens of gigabytes and are
+# strictly opt-in.  The one job that touches LibreELEC's own build system
+# (le-kernel) is behind a workflow_dispatch boolean that defaults to false.
+#
+# Costs (ubuntu-24.04, 4 vCPU):
+#   dtb      ~15 min,  ~4 GB
+#   modules  ~50 min,  ~8 GB
+#   le-kernel hours,  ~15 GB   (opt-in)
+
+on:
+  workflow_dispatch:
+    inputs:
+      le_ref:
+        description: LibreELEC revision to build against
+        type: string
+        default: b20f387
+      build_le_kernel:
+        description: Also run LibreELEC's own toolchain + build_mt linux (hours, ~15 GB)
+        type: boolean
+        default: false
+  push:
+    paths:
+      - 'overlay/**'
+      - '.github/workflows/kernel-proof.yml'
+
+permissions:
+  contents: read
+
+env:
+  LE_REF: ${{ inputs.le_ref || 'b20f387' }}
+  KERNEL_TREE_NAME: linux-7.4-rc6
+
+jobs:
+  # ------------------------------------------------------------------
+  # Job 1: patch series + device tree.  Fast, and the cheap failure
+  # domain — if this goes red, nothing else is worth running.
+  # ------------------------------------------------------------------
+  dtb:
+    name: patches apply + board DTB compiles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: remix-mini-libreelec
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential bison flex libssl-dev bc \
+            gcc-aarch64-linux-gnu cpio kmod rsync
+
+      - name: Prepare the LibreELEC kernel tree
+        run: |
+          bash remix-mini-libreelec/overlay/tools/ci_prepare_tree.sh \
+            "$RUNNER_TEMP/tree" "$LE_REF" | tee prepare.log
+          # the script prints these last; grab them from the log so a failure
+          # here still leaves prepare.log behind for debugging
+          tail -2 prepare.log
+
+      - name: Resolve config
+        run: |
+          set -euo pipefail
+          KT=$(grep '^KERNEL_TREE=' prepare.log | cut -d= -f2)
+          make -C "$KT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            olddefconfig | tail -20
+          # our symbol must survive olddefconfig, i.e. every Kconfig
+          # dependency it has must actually be satisfiable in LE's config
+          grep -E '^CONFIG_RTL8723BS=' "$KT/.config"
+
+      - name: Build all arm64 device trees
+        run: |
+          set -euo pipefail
+          KT=$(grep '^KERNEL_TREE=' prepare.log | cut -d= -f2)
+          make -C "$KT" ARCH=arm64 scripts >/dev/null
+          make -C "$KT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            dtbs -j"$(nproc)" 2>&1 | tail -40
+          DTB="$KT/arch/arm64/boot/dts/allwinner/sun50i-h64-remix-mini.dtb"
+          if [ ! -f "$DTB" ]; then
+            # `dtbs` only builds what the config enables; if the board is not in
+            # dtb-y the single-target rule still works and tells us why.
+            echo "board DTB not produced by 'make dtbs' — trying the single target"
+            make -C "$KT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+              arch/arm64/boot/dts/allwinner/sun50i-h64-remix-mini.dtb 2>&1 | tail -30
+          fi
+          ls -l "$DTB"
+
+      - name: Assert the DTB carries what the board needs
+        run: |
+          set -euo pipefail
+          KT=$(grep '^KERNEL_TREE=' prepare.log | cut -d= -f2)
+          DTB="$KT/arch/arm64/boot/dts/allwinner/sun50i-h64-remix-mini.dtb"
+          mkdir -p out
+
+          # 1. real DTB, not an error page: magic is 0xd00dfeed
+          magic=$(od -An -tx1 -N4 "$DTB" | tr -d ' \n')
+          [ "$magic" = "d00dfeed" ] || { echo "not a DTB (magic=$magic)"; exit 1; }
+          echo "  DTB magic ok"
+
+          # 2. decompile, then hand the result to the ONE assertion script that
+          #    both this job and overlay/tools/local_dtb_check.sh use, so the
+          #    two can never drift apart.  That file carries the reasoning
+          #    (node names not labels, hex-vs-decimal, anchored matching) and a
+          #    --selftest that proves the gate is not vacuous.
+          #
+          #    DTB does not keep labels, so every assertion is on a NODE NAME —
+          #    grepping for a label such as &ac200 would silently "pass" on
+          #    nothing.  Node names were read out of the real base tree and out
+          #    of LE patch 0507, not guessed (2026-12-09):
+          #      sound-hdmi   <- 0507 injects "hdmi_sound: sound-hdmi"
+          #      r-pwm-pin    <- a64.dtsi:1412 r_pwm_pin: r-pwm-pin {PL10,s_pwm}
+          "$KT/scripts/dtc/dtc" -I dtb -O dts -o out/board.dts "$DTB"
+
+          # 3. prove the gate rejects bad input before trusting it on good input
+          python3 remix-mini-libreelec/overlay/tools/assert_board_dtb.py --selftest
+
+          # 4. the gate itself
+          python3 remix-mini-libreelec/overlay/tools/assert_board_dtb.py out/board.dts
+
+          cp "$DTB" out/
+
+      - name: Upload the DTB
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sun50i-h64-remix-mini-dtb
+          path: |
+            prepare.log
+            out/
+          if-no-files-found: warn
+
+  # ------------------------------------------------------------------
+  # Job 2: the module build.  This is the job that settles whether the
+  # RTL8723BS backport compiles against v7.4-rc6.
+  # ------------------------------------------------------------------
+  modules:
+    name: kernel modules + r8723bs.ko
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: remix-mini-libreelec
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential bison flex libssl-dev bc \
+            gcc-aarch64-linux-gnu cpio kmod rsync
+
+      - name: Prepare the LibreELEC kernel tree
+        run: |
+          bash remix-mini-libreelec/overlay/tools/ci_prepare_tree.sh \
+            "$RUNNER_TEMP/tree" "$LE_REF" | tee prepare.log
+          tail -2 prepare.log
+
+      - name: Resolve config
+        run: |
+          set -euo pipefail
+          KT=$(grep '^KERNEL_TREE=' prepare.log | cut -d= -f2)
+          make -C "$KT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            olddefconfig | tail -20
+
+      - name: Build modules
+        run: |
+          set -euo pipefail
+          KT=$(grep '^KERNEL_TREE=' prepare.log | cut -d= -f2)
+          make -C "$KT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            modules -j"$(nproc)" 2>&1 | tail -60
+
+      - name: Assert r8723bs.ko exists
+        run: |
+          set -euo pipefail
+          KT=$(grep '^KERNEL_TREE=' prepare.log | cut -d= -f2)
+          KO=$(find "$KT" -name 'r8723bs.ko' -print -quit)
+          [ -n "$KO" ] || {
+            echo "FAIL: no r8723bs.ko — the backported driver did not build."
+            echo "      Fallback: re-run fetch-rtl8723bs.sh with"
+            echo "      RTL8723BS_BACKPORT_REF=v7.2 and re-push."
+            exit 1; }
+          file "$KO"
+          ls -l "$KO"
+          # The backport ships exactly ONE module: its Makefile is
+          #   obj-$(CONFIG_RTL8723BS) := r8723bs.o
+          # wired into drivers/staging/Makefile by
+          #   obj-$(CONFIG_RTL8723BS) += rtl8723bs/
+          # There is no separate r8723bs-bt.ko in it, so the board DTS's
+          # `realtek,rtl8723bs-bt` child under &uart1 has nothing to bind to.
+          # Record that as a known gap rather than pretending it is covered.
+          echo "  modules produced by the backport:"
+          find "$KT/drivers/staging/rtl8723bs" -name '*.ko' -exec ls -l {} \;
+          mkdir -p out
+          cp "$KO" out/
+          find "$KT" -name '*.ko' | sed "s|^$KT/||" | sort > out/modules-list.txt
+          wc -l < out/modules-list.txt | sed 's/^/  total modules: /'
+
+      - name: Assert Bluetooth binds to an in-tree driver
+        # The board DTS declares `compatible = "realtek,rtl8723bs-bt"` under
+        # &uart1 (ported verbatim from the Armbian board DTS).  That string is
+        # claimed by drivers/bluetooth/hci_h5.c inside
+        #   #ifdef CONFIG_BT_HCIUART_RTL
+        # and hci_h5.o is built by
+        #   hci_uart-$(CONFIG_BT_HCIUART_3WIRE) += hci_h5.o
+        # — a symbol BT_HCIUART_RTL `select`s.  So BT needs no new kernel
+        # symbol; this step proves the chain is intact rather than assuming it.
+        # (Contrast Wi-Fi, which has no in-tree driver at v7.4-rc6 and is the
+        # reason job 2 exists at all.)
+        run: |
+          set -euo pipefail
+          KT=$(grep '^KERNEL_TREE=' prepare.log | cut -d= -f2)
+          CONF="$KT/.config"
+          for s in CONFIG_BT CONFIG_BT_RTL CONFIG_BT_HCIUART \
+                   CONFIG_BT_HCIUART_3WIRE CONFIG_BT_HCIUART_RTL; do
+            grep -qE "^${s}=[ym]" "$CONF" || { echo "MISSING: $s"; exit 1; }
+            echo "  $s = $(sed -n "s/^${s}=//p" "$CONF" | head -1)"
+          done
+          grep -q 'realtek,rtl8723bs-bt' "$KT/drivers/bluetooth/hci_h5.c" \
+            || { echo "hci_h5.c no longer claims realtek,rtl8723bs-bt"; exit 1; }
+          grep -q 'hci_h5.o' "$KT/drivers/bluetooth/Makefile" \
+            || { echo "hci_h5.o is no longer built"; exit 1; }
+          echo "  hci_h5.c claims realtek,rtl8723bs-bt — BT will bind"
+
+      - name: Upload modules
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8723bs-ko
+          path: |
+            prepare.log
+            out/
+          if-no-files-found: warn
+
+  # ------------------------------------------------------------------
+  # Job 3: opt-in.  LibreELEC's own build system, i.e. the only job that
+  # proves `PROJECT=Allwinner DEVICE=A64 ARCH=aarch64 UBOOT_SYSTEM=remix-mini
+  # ./scripts/build_mt linux` works end to end.  Hours and ~15 GB; off by
+  # default and never triggered by a push.
+  # ------------------------------------------------------------------
+  le-kernel:
+    name: LibreELEC build_mt linux (opt-in)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_le_kernel }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: remix-mini-libreelec
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bison flex libssl-dev bc \
+            cpio kmod rsync unzip wget python3 git gettext gawk \
+            libncurses-dev zlib1g-dev xz-utils file
+
+      - name: Clone LibreELEC and apply the overlay
+        run: |
+          git init -q le
+          git -C le remote add origin https://github.com/LibreELEC/LibreELEC.tv
+          git -C le fetch -q --depth=1 origin "$LE_REF"
+          git -C le checkout -q FETCH_HEAD
+          sh remix-mini-libreelec/overlay/tools/apply_overlay.sh le
+
+      - name: Build only the linux package
+        # AGENTS.md: never run `make` / `make image` / `make release`
+        # autonomously.  A single package build is the sanctioned test.
+        run: |
+          cd le
+          PROJECT=Allwinner DEVICE=A64 ARCH=aarch64 UBOOT_SYSTEM=remix-mini \
+            ./scripts/build_mt linux 2>&1 | tail -120
+
+      - name: Collect proof
+        run: |
+          cd le
+          find . -name 'r8723bs.ko' -exec ls -l {} \; -exec file {} \;
+          find . -name 'sun50i-h64-remix-mini.dtb' -exec ls -l {} \;
+          find . -name 'Image' -path '*arm64*' -exec ls -l {} \; | head -3
+          mkdir -p ../out
+          find . -name 'r8723bs.ko' -exec cp {} ../out/ \; 2>/dev/null || true
+          find . -name 'sun50i-h64-remix-mini.dtb' -exec cp {} ../out/ \; 2>/dev/null || true
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: le-kernel-proof
+          path: out/
+          if-no-files-found: warn

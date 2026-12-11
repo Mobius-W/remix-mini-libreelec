@@ -1,0 +1,71 @@
+# Remix mini (H64/A64) — kernel config additions for LibreELEC
+#
+# Applied to projects/Allwinner/linux/linux.aarch64.conf by
+# overlay/tools/apply_overlay.sh.  The script only appends symbols that are
+# genuinely missing, so this file doubles as the audit list: everything below
+# that is NOT appended is already present in LE and must stay untouched.
+#
+# Audit performed 2026-12-08 against LE master @ b20f387
+# (projects/Allwinner/linux/linux.aarch64.conf).  Line numbers are from that
+# revision and will drift — re-grep before trusting them.
+#
+# ---------------------------------------------------------------------------
+# ALREADY PRESENT IN LE — do not add, just assert (apply_overlay.sh checks)
+# ---------------------------------------------------------------------------
+#   CONFIG_SND=y                              :4812
+#   CONFIG_SND_SOC=y                          :4862
+#   CONFIG_SND_SIMPLE_CARD=y                  :5270   -> &sound (3.5 mm jack)
+#   CONFIG_SND_SUN4I_CODEC=y                  :5005
+#   CONFIG_SND_SUN8I_CODEC=y                  :5006   -> the codec this board has
+#   CONFIG_SND_SUN8I_CODEC_ANALOG=y           :5007
+#   CONFIG_SND_SUN50I_CODEC_ANALOG=y          :5008   -> &codec_analog
+#   CONFIG_SND_SUN4I_I2S=y                    :5009   -> &dai / &i2s2
+#   CONFIG_SND_SOC_SUNXI_HDMI=y               :5011   -> jernej HDMI machine driver,
+#                                                        binds &hdmi_sound
+#   CONFIG_DRM_DW_HDMI_I2S_AUDIO=y            :4631   -> HDMI I2S transport
+#   CONFIG_DRM_SUN4I=y                        :4692
+#   CONFIG_MFD_AC200=y                        :3473
+#   CONFIG_MFD_AC200_EPHY_CTL=y               :3474   -> ac200_ephy_ctl clock/reset
+#   CONFIG_AC200_PHY=y                        :2183
+#   CONFIG_XPOWERS_ACX00_PHY=y                :2245   -> ethernet-phy-id0044.1400
+#   CONFIG_SND_SOC_AC200_CODEC=y              :5042   -> unused here (AC200 codec
+#                                                        stays disabled; the jack is
+#                                                        the SoC-internal codec)
+#   CONFIG_I2C_MV64XXX=y                      :2873   <- this driver also claims
+#                                                        allwinner,sun6i-a31-i2c,
+#                                                        which is what a64.dtsi
+#                                                        i2c0 uses.  There is no
+#                                                        CONFIG_I2C_SUNXI in mainline.
+#   CONFIG_SUNXI_RSB=y                        :1699
+#   CONFIG_MFD_AXP20X_RSB=y                   :3477   -> AXP803 PMIC on RSB
+#   CONFIG_REGULATOR_AXP20X=y                 (enabled)
+#   CONFIG_REGULATOR_FIXED_VOLTAGE=y          (enabled)  -> reg_vcc5v
+#   CONFIG_PWM_SUN4I=y                        :7020   -> r_pwm, feeds CKI_24M
+#   CONFIG_PWRSEQ_SIMPLE=y                    :5722   -> mmc-pwrseq-simple (Wi-Fi PL2)
+#   CONFIG_MMC_SUNXI=y                        :5752
+#   CONFIG_IR_SUNXI=m                         :3718   -> r_ir
+#   CONFIG_BT=m                               :1533
+#   CONFIG_BT_RTL=m                           :1555
+#   CONFIG_BT_HCIUART=m                       :1566
+#   CONFIG_BT_HCIUART_3WIRE=y                 :1573
+#   CONFIG_BT_HCIUART_RTL=y                   :1576
+#   CONFIG_SERIAL_DEV_CTRL_TTYPORT=y          :2802
+#   CONFIG_GPIOLIB=y                          :3045
+#
+# Bluetooth needs NO new symbol.  The board DTS's `realtek,rtl8723bs-bt` child
+# under &uart1 binds to an in-tree driver: drivers/bluetooth/hci_h5.c:1145 lists
+# that compatible inside `#ifdef CONFIG_BT_HCIUART_RTL`, and hci_h5.o is built
+# by `hci_uart-$(CONFIG_BT_HCIUART_3WIRE) += hci_h5.o` (drivers/bluetooth/
+# Makefile:45) — a symbol BT_HCIUART_RTL itself `select`s.  Verified against the
+# real v7.4-rc6 tree 2026-12-09, so BT rides along on hci_uart.ko with nothing
+# appended here.  (Wi-Fi is the opposite case: see MISSING below.)
+#
+# ---------------------------------------------------------------------------
+# MISSING — must be appended
+# ---------------------------------------------------------------------------
+# Wi-Fi.  drivers/staging/rtl8723bs/ was removed from mainline between v7.2 and
+# v7.4-rc6, and v7.4-rc6 is LibreELEC's Allwinner kernel base, so the symbol
+# does not exist until overlay/tools/fetch-rtl8723bs.sh backports the driver.
+# Without it this board has no wireless on LibreELEC; the AC200 EPHY (wired) is
+# the working path.
+CONFIG_RTL8723BS=m

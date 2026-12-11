@@ -1,0 +1,341 @@
+name: build-le-remix-mini
+
+# Build Remix mini LibreELEC firmware — two routes, one tree.
+#
+# WHAT THE TWO ROUTES ARE
+# -----------------------
+# Mirrors the Armbian repo's `profile=full|minimal` split
+# (remix-mini-armbian/armbian/docs/CI-编译与两条路径.md): both routes use the
+# SAME board DTS, the SAME u-boot defconfig, the SAME overlay and the SAME
+# assertions.  They differ only in how much of LibreELEC gets built.
+#
+#   minimal  ./scripts/build_mt linux
+#              -> arch/arm64/boot/Image, every .ko (incl. r8723bs.ko),
+#                 usr/share/bootloader/*.dtb
+#            ~1-2 h, ~15 GB.  This is the route that *proves* the hardware
+#            requirements: it is the only one that compiles the backported
+#            RTL8723BS staging driver against LE's real toolchain.
+#
+#   full     make image
+#              -> target/LibreELEC-A64.aarch64-<ver>-<ts>-<git7>.img.gz
+#            hours, dozens of GB (LibreELEC AGENTS.md).  Opt-in only.
+#
+# WHY `full` IS GATED
+# -------------------
+# LibreELEC's AGENTS.md is explicit: "Never run full image builds (make, make
+# image, make release, ./scripts/image) autonomously. They take hours and
+# dozens of gigabytes."  A GitHub-hosted ubuntu-24.04 runner starts with ~14 GB
+# free after the pre-installed SDKs are already on disk; the space-reclamation
+# step below typically recovers ~20-25 GB, which is *plausibly* enough for LE
+# but is not guaranteed.  So `full` (a) requires an explicit workflow_dispatch
+# input, and (b) runs the probe job first and aborts with a measured number
+# rather than dying mid-build with ENOSPC.
+#
+# WHAT THIS NEVER DOES
+# --------------------
+# It never flashes anything, never writes to eMMC, and never touches the
+# device.  Artifacts go to a Release; flashing stays a human step using the
+# verified TOC0 bootloader from remix-mini-ums-uboot.
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Build route — minimal (kernel/modules/dtb) or full (LE image)
+        type: choice
+        default: minimal
+        options:
+          - minimal
+          - full
+      le_ref:
+        description: LibreELEC revision to build against
+        type: string
+        default: b20f387
+
+permissions:
+  # contents: write is required, not optional: a new repo's default
+  # GITHUB_TOKEN is read-only, and `gh release create` at the end of this
+  # workflow fails with "Resource not accessible" without it.
+  contents: write
+
+env:
+  LE_REF: ${{ inputs.le_ref || 'b20f387' }}
+  PROFILE: ${{ inputs.profile || 'minimal' }}
+
+jobs:
+  # ------------------------------------------------------------------
+  # Probe: reclaim what the hosted image wastes, then measure and report.
+  #
+  # IMPORTANT LIMITATION, stated rather than papered over: `probe` and
+  # `build` are separate jobs and therefore land on **separate runners**.
+  # The number measured here is an estimate of what a runner looks like, not
+  # a guarantee about the build job's disk.  The authoritative check is
+  # repeated inside `build` as its first step; this job exists so a hopeless
+  # configuration is visible in ~2 minutes instead of after two hours.
+  # ------------------------------------------------------------------
+  probe:
+    name: runner resources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      avail_gb: ${{ steps.measure.outputs.avail_gb }}
+      verdict: ${{ steps.measure.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: remix-mini-libreelec
+
+      - name: Reclaim space from pre-installed SDKs
+        # Unconditional: both routes benefit, and nothing this workflow builds
+        # depends on Android/dotnet/hostedtoolcache.  Not "reversible" in the
+        # sense of getting them back, but a fresh job gets a fresh runner, so
+        # there is nothing to undo.
+        run: |
+          set -euo pipefail
+          before=$(df -Pk / | awk 'NR==2{print $4}')
+          sudo rm -rf /usr/local/lib/android \
+                      /usr/share/dotnet \
+                      /opt/hostedtoolcache \
+                      /usr/local/share/chromium \
+                      /usr/local/.ghcup \
+                      /usr/share/swift || true
+          sudo apt-get clean || true
+          after=$(df -Pk / | awk 'NR==2{print $4}')
+          echo "reclaimed: $(( (after - before) / 1024 / 1024 )) GB"
+          echo "now free : $(( after / 1024 / 1024 )) GB"
+
+      - name: Measure
+        id: measure
+        run: |
+          set -euo pipefail
+          avail_kb=$(df -Pk / | awk 'NR==2{print $4}')
+          avail_gb=$(( avail_kb / 1024 / 1024 ))
+          cpus=$(nproc)
+          mem_mb=$(awk '/MemTotal/{printf "%d", $2/1024}' /proc/meminfo)
+          echo "available on / : ${avail_gb} GB"
+          echo "cpus           : ${cpus}"
+          echo "memory         : ${mem_mb} MB"
+
+          verdict=ok
+          # Thresholds, and why they differ:
+          #   minimal = LE toolchain (~1-2 GB) + kernel tarball + one package
+          #             build tree.  ~10 GB is the floor; below that the build
+          #             is not worth starting.
+          #   full    = LibreELEC AGENTS.md says "dozens of gigabytes".  40 GB
+          #             is a guess at the upper end, not a measured figure —
+          #             no LE document states one, and this repo has never run
+          #             `make image`, so treat it as a guard rail, not a promise.
+          need=10
+          [ "$PROFILE" = full ] && need=40
+          if [ "$avail_gb" -lt "$need" ]; then
+            verdict=insufficient
+            echo "::warning::${avail_gb} GB available, ${PROFILE} route wants ~${need} GB"
+          fi
+          echo "route            : $PROFILE (wants ~${need} GB)"
+          echo "verdict          : $verdict"
+          echo "avail_gb=${avail_gb}" >> "$GITHUB_OUTPUT"
+          echo "verdict=${verdict}" >> "$GITHUB_OUTPUT"
+
+  # ------------------------------------------------------------------
+  # Build.  One job, two branches, identical setup and identical
+  # assertions — so a green `minimal` and a green `full` prove the same
+  # things about the overlay, not just about the build.
+  # ------------------------------------------------------------------
+  build:
+    name: build (${{ needs.probe.outputs.verdict == 'ok' && 'go' || 'ABORT' }})
+    needs: probe
+    if: needs.probe.outputs.verdict == 'ok'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: remix-mini-libreelec
+
+      - name: Authoritative disk check (this runner, not the probe's)
+        # The probe job measured a DIFFERENT runner.  This is the one that
+        # matters, and it runs before anything expensive is downloaded.
+        run: |
+          set -euo pipefail
+          before=$(df -Pk / | awk 'NR==2{print $4}')
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet \
+                      /opt/hostedtoolcache /usr/local/share/chromium \
+                      /usr/local/.ghcup /usr/share/swift || true
+          sudo apt-get clean || true
+          after=$(df -Pk / | awk 'NR==2{print $4}')
+          avail_gb=$(( after / 1024 / 1024 ))
+          echo "reclaimed $(( (after - before) / 1024 / 1024 )) GB; free now ${avail_gb} GB"
+          need=10
+          [ "$PROFILE" = full ] && need=40
+          echo "route ${PROFILE} wants ~${need} GB"
+          if [ "$avail_gb" -lt "$need" ]; then
+            echo "::error::only ${avail_gb} GB free on THIS runner; ${PROFILE} route needs ~${need} GB. Aborting before any download."
+            exit 1
+          fi
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bison flex libssl-dev bc \
+            cpio kmod rsync unzip wget python3 git gettext gawk \
+            libncurses-dev zlib1g-dev xz-utils file \
+            gcc-aarch64-linux-gnu
+
+      - name: Clone LibreELEC and apply the overlay
+        run: |
+          set -euo pipefail
+          git init -q le
+          git -C le remote add origin https://github.com/LibreELEC/LibreELEC.tv
+          git -C le fetch -q --depth=1 origin "$LE_REF"
+          git -C le checkout -q FETCH_HEAD
+          sh remix-mini-libreelec/overlay/tools/apply_overlay.sh le
+          # apply_overlay.sh now asserts exactly one 'remix-mini' block in
+          # uboot_helper; re-assert here too, because the script is the thing
+          # that rotted the tree in the first place and a silent regression
+          # should not slip through a green job.
+          n=$(grep -c "'remix-mini':" le/scripts/uboot_helper)
+          [ "$n" = 1 ] || { echo "FAIL: uboot_helper has $n remix-mini blocks, expected 1"; exit 1; }
+
+      - name: Build — minimal route (build_mt linux)
+        if: env.PROFILE == 'minimal'
+        run: |
+          set -euo pipefail
+          cd le
+          # AGENTS.md sanctions a single-package build as the test.  This is it.
+          PROJECT=Allwinner DEVICE=A64 ARCH=aarch64 UBOOT_SYSTEM=remix-mini \
+            ./scripts/build_mt linux 2>&1 | tail -200
+
+      - name: Build — full route (make image)
+        if: env.PROFILE == 'full'
+        run: |
+          set -euo pipefail
+          cd le
+          # Explicitly requested via workflow_dispatch profile=full.  Hours.
+          PROJECT=Allwinner DEVICE=A64 ARCH=aarch64 UBOOT_SYSTEM=remix-mini \
+            make image 2>&1 | tail -300
+
+      # ----------------------------------------------------------------
+      # Hard assertions.  These are the user's actual requirements, each
+      # turned into a check that fails the job:
+      #   r8723bs.ko built          -> Wi-Fi
+      #   BT chain intact           -> Bluetooth
+      #   board DTB with both audio paths, AC200 EPHY, CMA
+      #   cedrus config             -> hardware decode via LE's mainline driver
+      # ----------------------------------------------------------------
+      - name: Assert the hardware requirements
+        run: |
+          set -euo pipefail
+          cd le
+          mkdir -p ../out
+
+          echo "== 1. r8723bs.ko (Wi-Fi) =="
+          KO=$(find . -name 'r8723bs.ko' -print -quit)
+          [ -n "$KO" ] || {
+            echo "FAIL: no r8723bs.ko — the backported driver did not build."
+            exit 1; }
+          file "$KO"; ls -l "$KO"
+          cp "$KO" ../out/
+
+          echo "== 2. Bluetooth chain (no new symbol needed) =="
+          CONF=$(find . -name '.config' -path '*build/linux-*' -print -quit)
+          [ -n "$CONF" ] || { echo "FAIL: no kernel .config found"; exit 1; }
+          for s in CONFIG_BT CONFIG_BT_RTL CONFIG_BT_HCIUART \
+                   CONFIG_BT_HCIUART_3WIRE CONFIG_BT_HCIUART_RTL \
+                   CONFIG_RTL8723BS; do
+            grep -qE "^${s}=[ym]" "$CONF" || { echo "MISSING: $s"; exit 1; }
+            echo "  $s = $(sed -n "s/^${s}=//p" "$CONF" | head -1)"
+          done
+          KT=$(dirname "$CONF")
+          grep -q 'realtek,rtl8723bs-bt' "$KT/drivers/bluetooth/hci_h5.c" \
+            || { echo "hci_h5.c no longer claims realtek,rtl8723bs-bt"; exit 1; }
+          grep -q 'hci_h5.o' "$KT/drivers/bluetooth/Makefile" \
+            || { echo "hci_h5.o is no longer built"; exit 1; }
+          echo "  hci_h5 binds realtek,rtl8723bs-bt — BT will attach"
+
+          echo "== 3. hardware decode: LE's mainline cedrus =="
+          grep -qE '^CONFIG_VIDEO_SUNXI_CEDRUS=[ym]' "$CONF" \
+            || { echo "FAIL: CONFIG_VIDEO_SUNXI_CEDRUS not enabled"; exit 1; }
+          echo "  CONFIG_VIDEO_SUNXI_CEDRUS = $(sed -n 's/^CONFIG_VIDEO_SUNXI_CEDRUS=//p' "$CONF" | head -1)"
+          grep -q 'allwinner,sun50i-a64-video-engine' "$KT/drivers/staging/media/sunxi/cedrus/cedrus.c" \
+            || { echo "FAIL: cedrus does not bind the A64 video engine"; exit 1; }
+          echo "  cedrus binds allwinner,sun50i-a64-video-engine"
+
+          echo "== 4. board DTB =="
+          DTB=$(find . -name 'sun50i-h64-remix-mini.dtb' -print -quit)
+          [ -n "$DTB" ] || { echo "FAIL: board DTB not produced"; exit 1; }
+          ls -l "$DTB"
+          magic=$(od -An -tx1 -N4 "$DTB" | tr -d ' \n')
+          [ "$magic" = "d00dfeed" ] || { echo "FAIL: not a DTB (magic=$magic)"; exit 1; }
+          cp "$DTB" ../out/
+          "$KT/scripts/dtc/dtc" -I dtb -O dts -o ../out/board.dts "$DTB"
+          python3 ../remix-mini-libreelec/overlay/tools/assert_board_dtb.py --selftest
+          python3 ../remix-mini-libreelec/overlay/tools/assert_board_dtb.py ../out/board.dts
+
+          echo "== 5. kernel image =="
+          IMG=$(find . -name 'Image' -path '*arm64*' -print -quit)
+          [ -n "$IMG" ] || { echo "FAIL: no arch/arm64/boot/Image"; exit 1; }
+          ls -l "$IMG"
+          cp "$IMG" ../out/
+
+          echo "== 6. module inventory =="
+          find . -name '*.ko' | sed "s|^\./||" | sort > ../out/modules-list.txt
+          echo "  total modules: $(wc -l < ../out/modules-list.txt | tr -d ' ')"
+
+      - name: Assert the full-route image
+        if: env.PROFILE == 'full'
+        run: |
+          set -euo pipefail
+          cd le
+          ls -l target/*.img.gz 2>/dev/null || { echo "FAIL: no target/*.img.gz"; exit 1; }
+          # Partition layout must be the msdos/FAT32+ext4 one scripts/mkimage
+          # produces, not something else that happens to have a .img.gz name.
+          gunzip -c target/LibreELEC-A64.aarch64-*.img.gz > /tmp/le.img
+          ls -l /tmp/le.img
+          sfdisk -d /tmp/le.img 2>/dev/null || fdisk -l /tmp/le.img
+          # the boot partition must carry extlinux.conf — that is what the
+          # u-boot defconfig in overlay/u-boot/ now boots via sysboot
+          mkdir -p /tmp/mnt
+          sudo losetup -Pf /tmp/le.img
+          loopdev=$(losetup -j /tmp/le.img | cut -d: -f1 | head -1)
+          sudo mount -o ro "${loopdev}p1" /tmp/mnt || sudo mount -o ro "${loopdev}1" /tmp/mnt
+          ls -l /tmp/mnt/
+          [ -f /tmp/mnt/extlinux/extlinux.conf ] \
+            || { echo "FAIL: no extlinux/extlinux.conf in the boot partition"; exit 1; }
+          cat /tmp/mnt/extlinux/extlinux.conf
+          [ -f /tmp/mnt/sun50i-h64-remix-mini.dtb ] \
+            || echo "WARNING: board dtb not at the top level of the boot partition"
+          sudo umount /tmp/mnt || true
+          sudo losetup -d "$loopdev" || true
+          rm -f /tmp/le.img
+          # Ship the compressed image, not the decompressed one: the .img.gz is
+          # what a human flashes after `gunzip`, and copying the multi-GB raw
+          # file into the artifact would blow past upload limits for no gain.
+          cp target/LibreELEC-A64.aarch64-*.img.gz ../out/
+          ls -l ../out/
+
+      - name: Collect and hash
+        run: |
+          set -euo pipefail
+          ls -l out/
+          ( cd out && sha256sum * > SHA256SUMS )
+          cat out/SHA256SUMS
+
+      - name: Publish to Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="le-remix-mini-${PROFILE}-latest"
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" out/* \
+            --title "LibreELEC Remix mini ($PROFILE) — $(date -u '+%Y-%m-%d %H:%M UTC')" \
+            --notes-file out/SHA256SUMS
+
+      - name: Upload artifact (always, for debugging)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: le-remix-mini-${{ env.PROFILE }}
+          path: out/
+          if-no-files-found: warn

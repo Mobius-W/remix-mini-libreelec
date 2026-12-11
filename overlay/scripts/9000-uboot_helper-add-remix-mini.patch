@@ -1,0 +1,14 @@
+--- a/scripts/uboot_helper
++++ b/scripts/uboot_helper
+@@ -42,6 +42,11 @@
+         'config': 'pine64_plus_defconfig',
+         'crust_config': 'pine64_plus_defconfig',
+       },
++      'remix-mini': {
++        'dtb': 'sun50i-h64-remix-mini.dtb',
++        'config': 'pine64_plus_defconfig',
++        'crust_config': 'pine64_plus_defconfig',
++      },
+     },
+     'H2-plus': {
+       'bananapi-m2-zero': {

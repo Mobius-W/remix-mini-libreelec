@@ -1,0 +1,154 @@
+# Remix mini (H64/A64) — TOC0 U-Boot for **LibreELEC**
+#
+# Built by remix-mini-ums-uboot (which already owns the TOC0 recipe) from the
+# same U-Boot source tree that produced the verified Armbian bootloader, with
+# one change: CONFIG_BOOTCOMMAND hands off to a LibreELEC image instead of an
+# Armbian one.
+#
+# Why this file lives outside LibreELEC at all
+# --------------------------------------------
+# This board's BROM has the secure-boot eFuse burned and accepts ONLY a TOC0
+# header at eMMC user-area LBA16 (8 KiB); a standard eGON.BT0 SPL is ignored.
+# LibreELEC has no TOC0 support anywhere in its tree (grep -r TOC0 returns
+# nothing), and packages/tools/u-boot/package.mk emits
+# u-boot-sunxi-with-spl.bin.  So LE's own U-Boot can never be the LBA16
+# bootloader here.  LE builds one anyway (uboot_helper points at
+# pine64_plus_defconfig) purely so that `make image` succeeds; that binary is
+# discarded when we overwrite LBA16 with this one.
+#
+# Escape hatch (unchanged, and the reason a wrong guess is recoverable)
+# ---------------------------------------------------------------------
+# Step 1 of BOOTCOMMAND is byte-identical to the verified Armbian bootloader:
+# a U-disk rescue.scr on usb 0:1 is sourced before anything else.  If the LE
+# hand-off below is wrong, put a rescue.scr on a U-disk, cold boot, and you
+# get a U-Boot prompt with the eMMC still exposed.  Nothing is bricked.
+#
+# ⚠ WHAT IS PROVEN HERE, AND WHAT IS STILL NOT (updated 2026-12-11)
+# ------------------------------------------------------------------
+# The previous version of this file scanned eMMC for `boot.scr` /
+# `extlinux/boot.scr` / `boot/boot.scr`.  That was a best-effort guess written
+# without an LE image, and it is now known to be **dead**: LibreELEC's
+# scripts/mkimage never writes a boot.scr for Allwinner.  What it writes is
+# `extlinux/extlinux.conf` on the FAT32 boot partition, containing
+# `LINUX /KERNEL`, `FDT /<dtb>` and `APPEND boot=UUID=… disk=UUID=…`
+# (scripts/mkimage:258-263).  So the scan list could never match anything.
+#
+# The replacement is grounded in upstream source, not in another guess:
+#   * u-boot's `sysboot` reads extlinux.conf and hands the LABEL to
+#     boot/pxe_utils.c, which loads LINUX/FDT/INITRD and then dispatches on the
+#     image format.  When the image is not legacy/uImage or FIT
+#     (genimg_get_format == IMAGE_FORMAT_INVALID) it calls **do_booti**
+#     (boot/pxe_utils.c:826-830 at v2026.10).  LE's arch/arm64/boot/Image is
+#     precisely an Image-format ARM64 kernel, so booti is the path taken.
+#   * The APPEND line is passed through verbatim, so the boot=/disk= UUIDs that
+#     LE's busybox init needs come from the image itself — nothing is hardcoded
+#     here, and the UUIDs cannot go stale across rebuilds.
+#   * Addresses come from include/configs/sunxi-common.h: kernel_addr_r =
+#     SDRAM_OFFSET(0080000) = 0x40080000, scriptaddr = SDRAM_OFFSET(FC00000) =
+#     0x4fc00000, both inside the 2 GiB window and clear of each other.
+#
+# STILL UNPROVEN (do not treat "boots straight into LE" as established):
+#   * that `mmc 1:1` is the eMMC boot partition for an LE-written MBR.  It is
+#     for the Armbian layout, which this board has booted, but LE's partition
+#     table is produced by scripts/mkimage and has not been inspected on a real
+#     image yet.
+#   * that sysboot's FDT handling picks up LE's `FDT /<dtb>` line for *this*
+#     board's dtb rather than a default.
+#   * the whole chain on hardware.  The escape hatch below is what makes those
+#     unknowns recoverable rather than fatal.
+#
+# Escape hatch (unchanged, and the reason a wrong guess is recoverable)
+# ---------------------------------------------------------------------
+# Step 1 of BOOTCOMMAND is byte-identical to the verified Armbian bootloader:
+# a U-disk rescue.scr on usb 0:1 is sourced before anything else.  If the LE
+# hand-off below is wrong, put a rescue.scr on a U-disk, cold boot, and you
+# get a U-Boot prompt with the eMMC still exposed.  Nothing is bricked.
+#
+# Before the first flash, run:
+#
+#     tools/inspect_le_image.sh <LE-image>.img
+#
+# and confirm the boot partition really is mmc 1:1 holding extlinux/extlinux.conf.
+
+CONFIG_ARM=y
+CONFIG_ARCH_SUNXI=y
+CONFIG_DEFAULT_DEVICE_TREE="sun50i-h64-remix-mini"
+CONFIG_SPL=y
+CONFIG_MACH_SUN50I=y
+CONFIG_DRAM_CLK=672
+CONFIG_DRAM_ZQ=4013533
+CONFIG_MMC_SUNXI_SLOT_EXTRA=2
+CONFIG_SPL_IMAGE_TYPE_SUNXI_TOC0=y
+# CONFIG_SYS_MALLOC_CLEAR_ON_INIT is not set
+CONFIG_SUPPORT_EMMC_BOOT=y
+CONFIG_CMD_POWEROFF=y
+
+# --- block layer + mmc ---
+CONFIG_BLK=y
+CONFIG_MMC=y
+CONFIG_CMD_MMC=y
+
+# --- ext4 read (boot) AND write (rescue scripts) ---
+CONFIG_FS_EXT4=y
+CONFIG_CMD_EXT4=y
+CONFIG_CMD_EXT4_WRITE=y
+CONFIG_CMD_FS_GENERIC=y
+CONFIG_CMD_MEMORY=y
+
+# --- USB host: rescue.scr from U-disk ---
+CONFIG_USB=y
+CONFIG_CMD_USB=y
+CONFIG_USB_EHCI_HCD=y
+CONFIG_USB_EHCI_GENERIC=y
+CONFIG_USB_OHCI_HCD=y
+CONFIG_USB_OHCI_GENERIC=y
+CONFIG_USB_STORAGE=y
+CONFIG_FS_FAT=y
+CONFIG_CMD_FAT=y
+
+# --- script images (rescue.scr) + extlinux boot + booti ---
+CONFIG_CMD_SOURCE=y
+CONFIG_LEGACY_IMAGE_FORMAT=y
+# pxe_utils dispatches to booti when the loaded image is not legacy/FIT
+# (boot/pxe_utils.c:826-830, v2026.10).  LE's arch/arm64/boot/Image is exactly
+# that case, so sysboot can boot it.  Verified against upstream source, not
+# guessed.
+CONFIG_CMD_BOOTI=y
+# sysboot parses extlinux.conf ("Boot image via local extlinux.conf file",
+# cmd/Kconfig:2574-2579); it selects PXE_UTILS, which is harmless here.
+CONFIG_CMD_SYSBOOT=y
+# NOTE: there is deliberately no CONFIG_CMD_DISTRO_BOOTCMD here.  That string is
+# only the include-guard macro name inside include/config_distro_bootcmd.h
+# (_CONFIG_CMD_DISTRO_BOOTCMD_H, line 9) — it is not a Kconfig symbol, and
+# assigning a nonexistent symbol in a defconfig is at best a no-op and at worst
+# a build warning.  sunxi-common.h:245 does include that header, so
+# `run distro_bootcmd` would be available, but its boot-target list depends on
+# several more Kconfig symbols this standalone defconfig does not set; the
+# explicit sysboot call below is deterministic instead.
+
+# --- console on HDMI (vidconsole) so failures are visible ---
+CONFIG_VIDEO=y
+CONFIG_VIDEO_SUNXI=y
+
+# --- fallback gadget (danger signal only, kept from earlier builds) ---
+CONFIG_USB_GADGET=y
+CONFIG_USB_GADGET_DOWNLOAD=y
+CONFIG_USB_MUSB_GADGET=y
+CONFIG_USB_MUSB_SUNXI=y
+CONFIG_USB_GADGET_DUALSPEED=y
+CONFIG_USB_FUNCTION_MASS_STORAGE=y
+CONFIG_CMD_USB_MASS_STORAGE=y
+
+# Step 1: U-disk rescue.scr — verbatim from the verified Armbian bootloader.
+# Step 2: sysboot LibreELEC's extlinux.conf straight off the eMMC boot partition
+#         (mmc 1 is the eMMC on this board: mmc@1c0f000=0, mmc@1c10000=2,
+#         mmc@1c11000=1).  Both prefixes distro boot would try are covered
+#         explicitly.  pxe_utils falls through to booti because LE's Image is
+#         neither legacy uImage nor FIT.
+# Step 3: not found / failed — loud diagnostic, then return to the U-Boot prompt
+#         with the eMMC still exposed.  Deliberately NO silent fallback to the
+#         Armbian layout: that belongs to the verified uboot-toc0-dtb.bin, and
+#         booting it from here would hide a broken LE image behind a working
+#         Armbian one — the exact failure mode this bootloader is meant to make
+#         visible.
+CONFIG_BOOTCOMMAND="echo REMIX-MINI-LE-START; usb start; if fatload usb 0:1 ${loadaddr} rescue.scr; then echo RESCUE-RUN; source ${loadaddr}; fi; echo LE-EXTLINUX-BOOT; if sysboot mmc 1:1 any ${scriptaddr} /extlinux/extlinux.conf; then echo EXTLINUX-BOOT-OK; elif sysboot mmc 1:1 any ${scriptaddr} /boot/extlinux/extlinux.conf; then echo EXTLINUX-BOOT-OK-PREFIX-BOOT; else echo EXTLINUX-NOT-FOUND-DROPPING-TO-PROMPT; fi"
