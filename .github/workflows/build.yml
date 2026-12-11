@@ -443,9 +443,29 @@ jobs:
           set -euo pipefail
           TAG="le-remix-mini-${PROFILE}-latest"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$TAG" out/* \
-            --title "LibreELEC Remix mini ($PROFILE) — $(date -u '+%Y-%m-%d %H:%M UTC')" \
-            --notes-file out/SHA256SUMS
+          # Retry the create.  Run 48849938810's publish died with exit 1 and
+          # NO structural defect found: permissions contents:write present,
+          # out/ populated (SHA256SUMS + 6 files), no tag/release collision
+          # (both lists empty).  The step log was unreachable for diagnosis
+          # (results-receiver endpoint), so harden instead of guess: 3
+          # attempts, stderr left visible, and a delete between attempts in
+          # case one created the release but died before finishing.
+          i=1
+          while true; do
+            if gh release create "$TAG" out/* \
+                --title "LibreELEC Remix mini ($PROFILE) — $(date -u '+%Y-%m-%d %H:%M UTC')" \
+                --notes-file out/SHA256SUMS; then
+              break
+            fi
+            if [ "$i" -ge 3 ]; then
+              echo "ERROR: gh release create failed $i times — artifact is still in the run's upload"
+              exit 1
+            fi
+            echo "attempt $i failed; retrying in 15 s"
+            sleep 15
+            i=$((i + 1))
+            gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          done
 
       - name: Upload artifact (always, for debugging)
         if: always()
