@@ -335,6 +335,35 @@ grep -q '^CONFIG_RTL8723BS=m$' "$KERNEL_TREE/.config" \
 	|| die "CONFIG_RTL8723BS=m is not in the configured .config"
 note ".config installed (with our CONFIG_RTL8723BS=m)"
 
+# 7a. clear the initramfs placeholder.
+#
+# LE ships CONFIG_INITRAMFS_SOURCE="@INITRAMFS_SOURCE@" in EVERY project's conf
+# (verified 2026-12-12 across Allwinner/NXP/Amlogic/RPi/Rockchip) — a
+# placeholder that packages/linux/package.mk:129 replaces at build time with
+# the real directory:
+#     ${PKG_BUILD}/scripts/config --set-str CONFIG_INITRAMFS_SOURCE \
+#         "$(kernel_initramfs_confs) ${BUILD}/initramfs"
+#
+# Raw `make` never runs package.mk, so the placeholder reaches
+# scripts/gen_initramfs.sh verbatim and the build dies with
+#     Cannot open '@INITRAMFS_SOURCE@'
+# (measured 2026-12-11, kernel-proof run 48821925436, "Build vmlinux" step).
+#
+# kernel-proof does not build LE's initramfs package, so there is no real
+# directory to point at.  Clear the symbol instead: usr/Makefile:24-25 falls
+# back to usr/default_cpio_list (a tiny built-in initramfs), which is all
+# modpost needs from vmlinux.o.  Whether the later `olddefconfig` keeps `=""`
+# or drops the line, ramfs-input ends up empty either way — the placeholder is
+# the only value that breaks the build.
+if grep -q '^CONFIG_INITRAMFS_SOURCE=' "$KERNEL_TREE/.config"; then
+	tmp_cfg="$KERNEL_TREE/.config.seedtmp"
+	sed 's|^CONFIG_INITRAMFS_SOURCE=.*$|CONFIG_INITRAMFS_SOURCE=""|' \
+		"$KERNEL_TREE/.config" > "$tmp_cfg" && mv "$tmp_cfg" "$KERNEL_TREE/.config"
+	grep -q '^CONFIG_INITRAMFS_SOURCE=""$' "$KERNEL_TREE/.config" \
+		|| die "could not clear CONFIG_INITRAMFS_SOURCE in $KERNEL_TREE/.config"
+	note "CONFIG_INITRAMFS_SOURCE cleared (LE fills it at build time; we use the kernel fallback)"
+fi
+
 echo
 echo "KERNEL_TREE=$KERNEL_TREE"
 echo "LE_TREE=$LE"

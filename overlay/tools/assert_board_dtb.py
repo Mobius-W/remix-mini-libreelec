@@ -27,8 +27,25 @@ WHY ANCHOR NODE NAMES
 A plain substring grep for `ethernet-phy@1` would also "pass" on a file that
 only contains `ethernet-phy@1a`.  Measured 2026-12-10 with a deliberate
 collision fixture.  So node names are matched against the node's OPENING line.
-DTB does not keep labels, which is why every name here is a node name
-(`ac200-clock`, not `&ac200`) — grepping for a label passes on nothing at all.
+Every name here is a node name (`ac200-clock`, not `&ac200`) — a label is not
+guaranteed to survive compilation, so matching on one can pass on nothing.
+
+THE LABEL PREFIX IS OPTIONAL, NOT ABSENT
+----------------------------------------
+Whether `dtc -I dtb -O dts` re-emits a `label:` prefix depends on whether the
+DTB was compiled with `dtc -@` (a __symbols__ section).  Measured 2026-12-11
+on two real DTBs from the same tree:
+
+  * LibreELEC's build (build_mt linux) compiles with symbols — its board.dts
+    decompiles to `hdmi_sound: sound-hdmi {`, `ac200_pwm_clk: ac200-clock {`.
+    Run 48821965078 failed 8/9 nodes against the old label-free regex.
+  * a bare `make dtbs` (kernel-proof's dtb job) does not — same nodes come out
+    as `sound-hdmi {`, `ac200-clock {`, and that job passes.
+
+Both are the same node.  node_open_re() below therefore accepts an optional
+`label:` prefix; the anchored name+`{` still cannot match a substring
+collision, and a __symbols__ entry (`label = "/path";`) has no `{`, so it can
+never masquerade as a node opening.  The selftest carries both cases.
 
 VALIDATION (2026-12-10, real data, not inference)
 ------------------------------------------------
@@ -79,9 +96,23 @@ AC200_HZ = 24000000             # CKI_24M
 AC200_PERIOD_NS = 42            # load-bearing: clk-pwm.c wants DIV_ROUND_UP(1e9, 24e6)
 
 
+def node_open_re(name):
+    """Regex matching a node's OPENING line, with an optional `label:` prefix.
+
+    `dtc -I dtb -O dts` re-emits labels only when the DTB carries __symbols__
+    (compiled with `dtc -@`).  LE's build does; a bare `make dtbs` does not —
+    see the module docstring.  The optional group consumes `label:` when
+    present; the anchored `name{` still rejects substring collisions, and a
+    __symbols__ assignment (`label = "/path";`) contains no `{` so it can never
+    match.  block() uses the same shape anchored on a newline instead of ^.
+    """
+    label = r"(?:[A-Za-z_][A-Za-z0-9_]*:[ \t]*)?"
+    return label + re.escape(name) + r"[ \t]*\{"
+
+
 def block(text, name):
     """Return the body of the first `name { ... };` node, or None."""
-    m = re.search(r"\n[ \t]*" + re.escape(name) + r"[ \t]*\{", text)
+    m = re.search(r"\n[ \t]*" + node_open_re(name), text)
     if not m:
         return None
     i = text.index("{", m.start())
@@ -109,7 +140,7 @@ def check(text):
     fails = []
 
     for name in NODES:
-        if not re.search(r"^[ \t]*" + re.escape(name) + r"[ \t]*\{", text, re.M):
+        if not re.search(r"^[ \t]*" + node_open_re(name), text, re.M):
             fails.append("MISSING NODE: %s" % name)
 
     # CMA must be the 320 MiB proved on Armbian, not LE's 384 MiB kernel
@@ -154,7 +185,7 @@ def report(text):
     """Print a human-readable summary and return the failure list."""
     fails = check(text)
     ok_nodes = [n for n in NODES
-                if re.search(r"^[ \t]*" + re.escape(n) + r"[ \t]*\{", text, re.M)]
+                if re.search(r"^[ \t]*" + node_open_re(n), text, re.M)]
     print("  nodes present: %d/%d" % (len(ok_nodes), len(NODES)))
     for n in ok_nodes:
         print("    node ok: %s" % n)
@@ -227,6 +258,25 @@ GOOD = """\
 
 def selftest():
     """Each case: (name, mutated text, substring that must appear in failures)."""
+    # The same tree the way LE's build decompiles it: every node that carries a
+    # label in the source comes back with a `label:` prefix.  Label names copied
+    # verbatim from run 48821965078's out/board.dts (hdmi_sound, ac200_pwm_clk,
+    # rtl8723bs, ac200, axp803, ...).  linux,cma keeps no label there either.
+    labeled = GOOD
+    for _label, _node in [
+        ("hdmi_sound", "sound-hdmi"),
+        ("rtl8723bs", "wifi@1"),
+        ("ac200", "mfd@10"),
+        ("ac200_ephy_ctl", "ethernet-phy-control"),
+        ("ac200_ephy", "ethernet-phy@1"),
+        ("axp803", "pmic@3a3"),
+        ("r_pwm_pin", "r-pwm-pin"),
+        ("ac200_pwm_clk", "ac200-clock"),
+    ]:
+        labeled = re.sub(r"^([ \t]*)" + re.escape(_node) + r" \{",
+                         r"\1" + _label + r": " + _node + " {",
+                         labeled, flags=re.M)
+
     cases = [
         ("good (hex, as dtc emits it)", GOOD, None),
         # dtc emits hex; a hand-written decimal-literal doc must still pass,
@@ -234,6 +284,16 @@ def selftest():
         ("decimal literals instead of hex",
          GOOD.replace("0x16e3600", "24000000").replace("0x2a", "42")
               .replace("0x14000000", "335544320"), None),
+        # LE's kernel build compiles DTBs with __symbols__, so the decompile
+        # carries `label:` prefixes.  Must pass — this is the case run
+        # 48821965078 failed 8/9 on before node_open_re() existed.
+        ("label-prefixed nodes (dtc -@ / __symbols__)", labeled, None),
+        # ...and a surviving symbol must NOT resurrect a deleted node: the
+        # assignment lines carry no `{`, so they can never match an opening.
+        ("symbol survives, node deleted",
+         re.sub(r"\tac200-clock \{.*?\n\t\};\n", "", GOOD, flags=re.S)
+         + '\n__symbols__ {\n\tac200_pwm_clk = "/ac200-clock";\n};\n',
+         "ac200-clock"),
         # LE's kernel fallback is 384 MiB, i.e. LARGER than what we want.  A
         # rejected reserved-memory node is silent, so only this catches it.
         ("CMA fell back to 384 MiB",
