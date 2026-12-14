@@ -4,7 +4,7 @@
 
 **Jide Remix mini RM1G（Allwinner H64）的 LibreELEC 专用构建仓库**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/Mobius-W/remix-mini-libreelec/build.yml?branch=main&style=flat-square)](https://github.com/Mobius-W/remix-mini-libreelec/actions/workflows/build.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/Mobius-W/remix-mini-libreelec/kernel-proof.yml?branch=main&style=flat-square)](https://github.com/Mobius-W/remix-mini-libreelec/actions/workflows/kernel-proof.yml)
 ![Device](https://img.shields.io/badge/Device-Allwinner%20H64-0A84FF?style=flat-square)
 ![LibreELEC](https://img.shields.io/badge/LibreELEC-13.0--devel-5E5CE6?style=flat-square)
 ![Kernel](https://img.shields.io/badge/Kernel-7.4--rc6-5E5CE6?style=flat-square)
