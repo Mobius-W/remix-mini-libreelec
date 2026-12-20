@@ -5,12 +5,12 @@ name: kernel-proof
 # WHAT THIS ANSWERS
 # -----------------
 # The overlay is three claims, and only a real kernel tree can settle them:
-#   1. LE's Allwinner patch series + our 9000/9010 apply cleanly to the base
-#      LE really builds (v7.4-rc6, sha256-checked).
+#   1. LE's Allwinner patch series + our 9000 board-DTS patch apply cleanly to
+#      the base LE really builds (v7.4-rc6, sha256-checked).
 #   2. Our board DTS passes dtc and produces a DTB with the nodes we need.
-#   3. The backported RTL8723BS staging driver COMPILES against v7.4-rc6's
-#      cfg80211/mac80211 — the one thing the backport script explicitly does
-#      not prove (it only proves the patch applies).
+#   3. The mainline rtw88_8723bs Wi-Fi driver COMPILES against v7.4-rc6 (LE's
+#      config already enables CONFIG_RTW88_8723BS=m).  The old staging backport
+#      was removed 2026-12-19; rtw88 is now the only Wi-Fi driver.
 #
 # WHAT THIS DOES NOT DO
 # ---------------------
@@ -91,9 +91,8 @@ jobs:
           KT=$(grep '^KERNEL_TREE=' prepare.log | cut -d= -f2)
           make -C "$KT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             olddefconfig | tail -20
-          # our symbol must survive olddefconfig, i.e. every Kconfig
-          # dependency it has must actually be satisfiable in LE's config
-          grep -E '^CONFIG_RTL8723BS=' "$KT/.config"
+          # The mainline Wi-Fi symbol must survive olddefconfig.
+          grep -E '^CONFIG_RTW88_8723BS=' "$KT/.config"
 
       - name: Build all arm64 device trees
         run: |
@@ -157,11 +156,12 @@ jobs:
           if-no-files-found: warn
 
   # ------------------------------------------------------------------
-  # Job 2: the module build.  This is the job that settles whether the
-  # RTL8723BS backport compiles against v7.4-rc6.
+  # Job 2: the module build.  This is the job that settles whether the mainline
+  # rtw88_8723bs Wi-Fi driver compiles against v7.4-rc6 (the CPU-costly half of
+  # the proof).  The old RTL8723BS backport was removed 2026-12-19.
   # ------------------------------------------------------------------
   modules:
-    name: kernel modules + r8723bs.ko
+    name: kernel modules + Wi-Fi ko
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -205,13 +205,12 @@ jobs:
         #   ... and 21421 suppressed unresolved-symbol warnings
         # then died at scripts/Makefile.modpost:147.
         #
-        # Read that failure carefully before mis-reading it: the backported
-        # driver had ALREADY compiled and linked cleanly by then —
-        #   LD [M]  drivers/staging/rtl8723bs/r8723bs.o
-        # with zero rtl8723bs warnings.  The red was this job's own bug, not an
-        # overlay defect.  Building vmlinux first is what makes modpost able to
-        # answer, and it is also what LibreELEC itself does (it builds the whole
-        # kernel, not just modules).
+        # Read that failure carefully before mis-reading it: the modules had
+        # ALREADY compiled and linked cleanly by then — the red was this job's
+        # own bug (no vmlinux.o for modpost), not an overlay defect.  Building
+        # vmlinux first is what makes modpost able to answer, and it is also
+        # what LibreELEC itself does (it builds the whole kernel, not just
+        # modules).  This root-cause applies to any module set, backport or not.
         #
         # Two separate invocations rather than `make vmlinux modules`: with -j,
         # make does not guarantee goal order, and modules must come after.
@@ -260,35 +259,26 @@ jobs:
           gzip -f out/build-modules.log
           ls -l out/
 
-      - name: Assert r8723bs.ko exists
+      - name: Assert a Wi-Fi module exists
         run: |
           set -euo pipefail
           KT=$(grep '^KERNEL_TREE=' prepare.log | cut -d= -f2)
-          KO=$(find "$KT" -name 'r8723bs.ko' -print -quit)
+          # Mainline rtw88_8723bs is the only Wi-Fi driver (LE config enables
+          # CONFIG_RTW88_8723BS=m, SDIO ID 024c:b723 matches this board).  The
+          # 9010 staging backport was removed 2026-12-19.
+          KO=$(find "$KT" -name 'rtw88_8723bs.ko' -print -quit)
           [ -n "$KO" ] || {
-            echo "FAIL: no r8723bs.ko — the backported driver did not build."
-            echo "      Do NOT reach for an older RTL8723BS_BACKPORT_REF: measured"
-            echo "      2026-12-11, v7.2 through 7.3.4 all declare the same"
-            echo "      'bool pairwise' cfg80211_ops, so an older source changes"
-            echo "      nothing against a v7.4-rc6 target.  The cfg80211 key-op"
-            echo "      adaptation lives in fetch-rtl8723bs.sh step 3b; it reads"
-            echo "      the TARGET header and rewrites the driver to match."
-            echo "      Read the full compiler output in the build-modules.log"
-            echo "      artifact (this job uploads out/ even on failure)."
+            echo "FAIL: mainline rtw88_8723bs.ko was not built."
+            echo "      Read build-modules.log (uploaded as an artifact even on failure)."
             exit 1; }
+          echo "  mainline rtw88_8723bs.ko present"
           file "$KO"
           ls -l "$KO"
-          # The backport ships exactly ONE module: its Makefile is
-          #   obj-$(CONFIG_RTL8723BS) := r8723bs.o
-          # wired into drivers/staging/Makefile by
-          #   obj-$(CONFIG_RTL8723BS) += rtl8723bs/
-          # There is no separate r8723bs-bt.ko in it, so the board DTS's
-          # `realtek,rtl8723bs-bt` child under &uart1 has nothing to bind to.
-          # Record that as a known gap rather than pretending it is covered.
-          echo "  modules produced by the backport:"
-          find "$KT/drivers/staging/rtl8723bs" -name '*.ko' -exec ls -l {} \;
           mkdir -p out
           cp "$KO" out/
+          # Record the rtw88 module family actually produced (+ core/sdio).
+          echo "  Wi-Fi modules produced:"
+          find "$KT/drivers/net/wireless/realtek/rtw88" -name '*.ko' -exec ls -l {} \; 2>/dev/null || true
           find "$KT" -name '*.ko' | sed "s|^$KT/||" | sort > out/modules-list.txt
           wc -l < out/modules-list.txt | sed 's/^/  total modules: /'
 
@@ -301,8 +291,8 @@ jobs:
         #   hci_uart-$(CONFIG_BT_HCIUART_3WIRE) += hci_h5.o
         # — a symbol BT_HCIUART_RTL `select`s.  So BT needs no new kernel
         # symbol; this step proves the chain is intact rather than assuming it.
-        # (Contrast Wi-Fi, which has no in-tree driver at v7.4-rc6 and is the
-        # reason job 2 exists at all.)
+        # (Wi-Fi differs: mainline rtw88_8723bs is in-tree at v7.4-rc6 and LE
+        # enables it; the former staging backport was removed 2026-12-19.)
         run: |
           set -euo pipefail
           KT=$(grep '^KERNEL_TREE=' prepare.log | cut -d= -f2)
@@ -322,7 +312,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: r8723bs-ko
+          name: wifi-ko
           path: |
             prepare.log
             out/
@@ -405,11 +395,11 @@ jobs:
       - name: Collect proof
         run: |
           cd le
-          find . -name 'r8723bs.ko' -exec ls -l {} \; -exec file {} \;
+          find . -name 'rtw88_8723bs.ko' -exec ls -l {} \; -exec file {} \;
           find . -name 'sun50i-h64-remix-mini.dtb' -exec ls -l {} \;
           find . -name 'Image' -path '*arm64*' -exec ls -l {} \; | head -3
           mkdir -p ../out
-          find . -name 'r8723bs.ko' -exec cp {} ../out/ \; 2>/dev/null || true
+          find . -name 'rtw88_8723bs.ko' -exec cp {} ../out/ \; 2>/dev/null || true
           find . -name 'sun50i-h64-remix-mini.dtb' -exec cp {} ../out/ \; 2>/dev/null || true
 
       - name: Upload

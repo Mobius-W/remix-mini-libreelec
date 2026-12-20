@@ -9,6 +9,13 @@
 # (projects/Allwinner/linux/linux.aarch64.conf).  Line numbers are from that
 # revision and will drift — re-grep before trusting them.
 #
+# 2026-12-19: the Wi-Fi backport was removed.  This board's RTL8723BS is
+# driven by the MAINLINE rtw88 driver, which LE's Allwinner config already
+# enables (CONFIG_RTW88_8723BS=m) and CI proves builds as rtw88_8723bs.ko.
+# There is now NO symbol for this overlay to append — every CONFIG below is
+# in the "ALREADY PRESENT" section.  The file is kept as the audit record and
+# so apply_overlay.sh's [4/4] step stays uniform.
+#
 # ---------------------------------------------------------------------------
 # ALREADY PRESENT IN LE — do not add, just assert (apply_overlay.sh checks)
 # ---------------------------------------------------------------------------
@@ -51,6 +58,10 @@
 #   CONFIG_BT_HCIUART_RTL=y                   :1576
 #   CONFIG_SERIAL_DEV_CTRL_TTYPORT=y          :2802
 #   CONFIG_GPIOLIB=y                          :3045
+#   CONFIG_RTW88_8723BS=m                     (re-grep; mainline Wi-Fi driver,
+#                                              SDIO ID 024c:b723 matches this
+#                                              board; CI builds rtw88_8723bs.ko
+#                                              on v7.4-rc6.  No append needed.)
 #
 # Bluetooth needs NO new symbol.  The board DTS's `realtek,rtl8723bs-bt` child
 # under &uart1 binds to an in-tree driver: drivers/bluetooth/hci_h5.c:1145 lists
@@ -58,14 +69,17 @@
 # by `hci_uart-$(CONFIG_BT_HCIUART_3WIRE) += hci_h5.o` (drivers/bluetooth/
 # Makefile:45) — a symbol BT_HCIUART_RTL itself `select`s.  Verified against the
 # real v7.4-rc6 tree 2026-12-09, so BT rides along on hci_uart.ko with nothing
-# appended here.  (Wi-Fi is the opposite case: see MISSING below.)
+# appended here.
+#
+# Wi-Fi likewise needs NO new symbol: LE's Allwinner config already sets
+# CONFIG_RTW88_8723BS=m, its SDIO ID matches this board, and the CI artifact
+# proves rtw88_8723bs.ko builds on v7.4-rc6.  The former fallback (a staging
+# rtl8723bs backport + CONFIG_RTL8723BS=m) was removed 2026-12-19 because both
+# drivers claimed the same SDIO ID and the backport was never proven on hardware.
 #
 # ---------------------------------------------------------------------------
 # MISSING — must be appended
 # ---------------------------------------------------------------------------
-# Wi-Fi.  drivers/staging/rtl8723bs/ was removed from mainline between v7.2 and
-# v7.4-rc6, and v7.4-rc6 is LibreELEC's Allwinner kernel base, so the symbol
-# does not exist until overlay/tools/fetch-rtl8723bs.sh backports the driver.
-# Without it this board has no wireless on LibreELEC; the AC200 EPHY (wired) is
-# the working path.
-CONFIG_RTL8723BS=m
+# (none.  Every symbol this board needs is already present in LE's
+#  linux.aarch64.conf @ b20f387.  apply_overlay.sh's [4/4] step will report
+#  "0 appended" and that is the expected, healthy result.)

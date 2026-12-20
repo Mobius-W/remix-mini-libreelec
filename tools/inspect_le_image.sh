@@ -15,7 +15,7 @@
 #
 #   Q2 (the one that decides whether the overlay took effect):
 #       Did our patches actually land — board DTB present with the two audio
-#       paths enabled, AC200 wired, r8723bs.ko built?
+#       paths enabled, AC200 wired, mainline rtw88_8723bs.ko built?
 #
 # Usage: inspect_le_image.sh <image.img|image.img.gz> [--rootfs-dir DIR]
 #
@@ -148,12 +148,12 @@ if [ -n "$ROOTFS_DIR" ] && [ -d "$ROOTFS_DIR" ]; then
 		chk "board DTB present" 1
 	fi
 
-	# Wi-Fi module
-	KO=$(find "$ROOTFS_DIR" -name 'r8723bs.ko' 2>/dev/null | head -1)
+	# Wi-Fi module: mainline rtw88 only (backport removed 2026-12-19)
+	KO=$(find "$ROOTFS_DIR" -name 'rtw88_8723bs.ko' 2>/dev/null | head -1)
 	if [ -n "$KO" ]; then
 		chk "Wi-Fi module built: $KO" 0
 	else
-		echo "  FAIL r8723bs.ko not found (Wi-Fi backport did not build — see overlay/tools/fetch-rtl8723bs.sh)"
+		echo "  FAIL mainline rtw88_8723bs.ko not found"
 		fail=$((fail + 1))
 	fi
 
@@ -161,8 +161,11 @@ if [ -n "$ROOTFS_DIR" ] && [ -d "$ROOTFS_DIR" ]; then
 	KCONF=$(find "$ROOTFS_DIR" -name 'config*' -path '*boot*' 2>/dev/null | head -1)
 	[ -z "$KCONF" ] && KCONF=$(find "$ROOTFS_DIR" -name '.config' 2>/dev/null | head -1)
 	if [ -n "$KCONF" ] && [ -f "$KCONF" ]; then
-		grep -q '^CONFIG_RTL8723BS=m' "$KCONF" && chk "CONFIG_RTL8723BS=m in kernel config" 0 \
-			|| chk "CONFIG_RTL8723BS=m in kernel config" 1
+		if grep -q '^CONFIG_RTW88_8723BS=m' "$KCONF"; then
+			chk "CONFIG_RTW88_8723BS=m in kernel config (mainline)" 0
+		else
+			chk "no Wi-Fi config (CONFIG_RTW88_8723BS) in kernel config" 1
+		fi
 		grep -q '^CONFIG_SND_SOC_SUNXI_HDMI=y' "$KCONF" && chk "CONFIG_SND_SOC_SUNXI_HDMI=y" 0 \
 			|| chk "CONFIG_SND_SOC_SUNXI_HDMI=y" 1
 		grep -q '^CONFIG_MFD_AC200_EPHY_CTL=y' "$KCONF" && chk "CONFIG_MFD_AC200_EPHY_CTL=y" 0 \

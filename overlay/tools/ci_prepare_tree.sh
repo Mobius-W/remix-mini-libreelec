@@ -33,7 +33,7 @@
 # PATCH_ARCH=aarch64, PKG_VERSION=7.4-rc6, PKG_PATCH_DIRS="default", that
 # resolves to exactly two non-empty directories (verified 2026-12-09):
 #   packages/linux/patches/default/*.patch          (3 files)
-#   projects/Allwinner/patches/linux/*.patch        (227 + our 9000/9010)
+#   projects/Allwinner/patches/linux/*.patch        (227 + our 9000 board DTS)
 # packages/linux/patches/ has no top-level *.patch, there is no aarch64/ or
 # 7.4-rc6/ subdir, and projects/Allwinner/devices/A64/patches/ is empty.
 # The globs for those are kept below anyway so the script stays faithful if LE
@@ -145,9 +145,9 @@ note "sha256  : $LINUX_SHA256"
 note "url     : $KERNEL_URL"
 
 # Recorded expectation, 2026-12-09.  A change here is NOT fatal: the script now
-# follows LE automatically, and if LE moves the base our 9000/9010 patches will
-# simply fail to apply in step 6 — which is the real gate.  This only warns, so
-# a human re-audits overlay/kernel/ and docs/ instead of trusting stale numbers.
+# follows LE automatically, and if LE moves the base our 9000 board-DTS patch
+# will simply fail to apply in step 6 — which is the real gate.  This only warns,
+# so a human re-audits overlay/kernel/ and docs/ instead of trusting stale numbers.
 EXPECTED_VERSION=7.4-rc6
 if [ "$LINUX_VERSION" != "$EXPECTED_VERSION" ]; then
 	note "WARNING: LE now builds kernel $LINUX_VERSION, not the recorded"
@@ -385,28 +385,26 @@ done
 note "$count patches applied"
 [ "$count" -ge 220 ] || die "only $count patches — the series did not load"
 
-# our two must be in there, and must be the last two applied
-for must in 9000-arm64-dts-allwinner-add-Remix-mini-board-support.patch \
-	    9010-staging-rtl8723bs-backport.patch; do
-	[ -f "$KERNEL_TREE/arch/arm64/boot/dts/allwinner/sun50i-h64-remix-mini.dts" ] \
-		|| die "$must did not land (board DTS missing)"
-done
-[ -f "$KERNEL_TREE/drivers/staging/rtl8723bs/Kconfig" ] \
-	|| die "9010 did not land (rtl8723bs driver missing)"
-grep -q "rtl8723bs/" "$KERNEL_TREE/drivers/staging/Makefile" \
-	|| die "9010 wiring missing from drivers/staging/Makefile"
-grep -q "rtl8723bs/Kconfig" "$KERNEL_TREE/drivers/staging/Kconfig" \
-	|| die "9010 wiring missing from drivers/staging/Kconfig"
-note "overlay artifacts present in the tree"
+# our 9000 board-DTS patch must be in there and must be applied last.
+# Wi-Fi needs no patch: LE carries the mainline rtw88_8723bs driver.  The
+# former 9010 staging backport was removed 2026-12-19.
+[ -f "$KERNEL_TREE/arch/arm64/boot/dts/allwinner/sun50i-h64-remix-mini.dts" ] \
+	|| die "9000 board-DTS patch did not land (board DTS missing)"
+note "overlay artifacts present in the tree (board DTS; Wi-Fi = mainline rtw88)"
 touch "$STAMP"
 fi
 
 # ---- 7. kernel config ----------------------------------------------------
 echo "== install LE's kernel config =="
 cp "$LE/projects/$PROJECT/linux/linux.aarch64.conf" "$KERNEL_TREE/.config"
-grep -q '^CONFIG_RTL8723BS=m$' "$KERNEL_TREE/.config" \
-	|| die "CONFIG_RTL8723BS=m is not in the configured .config"
-note ".config installed (with our CONFIG_RTL8723BS=m)"
+# Wi-Fi: LE's Allwinner conf carries the mainline CONFIG_RTW88_8723BS=m,
+# whose SDIO ID matches this board and whose .ko CI proves builds.  That is
+# the only Wi-Fi driver now (the staging backport was removed 2026-12-19).
+if grep -q '^CONFIG_RTW88_8723BS=m$' "$KERNEL_TREE/.config"; then
+	note ".config installed (mainline CONFIG_RTW88_8723BS=m present)"
+else
+	die "CONFIG_RTW88_8723BS=m is not in the configured .config — no Wi-Fi driver"
+fi
 
 # 7a. clear the initramfs placeholder.
 #

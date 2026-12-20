@@ -359,12 +359,12 @@ new file mode 100644
 +/*
 + * Wi-Fi: RTL8723BS on SDIO (mmc1).
 + *
-+ * LE: the in-kernel driver for this chip lived in drivers/staging/rtl8723bs/
-+ * and was REMOVED from mainline between v7.2 and v7.4-rc6 — which is the base
-+ * of LibreELEC's Allwinner kernel.  The overlay therefore backports the whole
-+ * staging directory (overlay/tools/fetch-rtl8723bs.sh, run by CI) and adds
-+ * CONFIG_RTL8723BS=m.  Until that backport lands and compiles, this board has
-+ * no Wi-Fi on LibreELEC; wired Ethernet (AC200 EPHY) is the working path.
++ * LE's Allwinner kernel (v7.4-rc6) carries the MAINLINE rtw88 driver for
++ * this chip: CONFIG_RTW88_8723BS=m is set in linux.aarch64.conf and CI
++ * builds rtw88_8723bs.ko.  SDIO ID 024c:b723 matches this board exactly.
++ * No staging backport is needed (the old 9010 patch was removed 2026-12-19);
++ * rtw88 is now the only Wi-Fi driver.  Compiled, not yet flash-tested —
++ * wired Ethernet (AC200 EPHY) is the proven fallback path.
 + *
 + * Runtime note carried over from the Android work: RTL8723BS needs
 + * pmf=0 / ieee80211w=0 in wpa_supplicant, else "Failed to configure IGTK".

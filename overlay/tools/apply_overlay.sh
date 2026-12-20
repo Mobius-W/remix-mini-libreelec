@@ -101,7 +101,10 @@ fi
 
 # ---- 2. kernel patches ---------------------------------------------------
 echo
-echo "== [2/4] projects/Allwinner/patches/linux: board DTS (+ Wi-Fi backport) =="
+echo "== [2/4] projects/Allwinner/patches/linux: board DTS =="
+# Wi-Fi needs no patch: LE enables the mainline rtw88_8723bs driver already.
+# The former 9010 staging backport was removed 2026-12-19.  Only 9000- (the
+# board DTS) remains in overlay/kernel/9*.patch.
 PATCH_DST="$LE/projects/Allwinner/patches/linux"
 mkdir -p "$PATCH_DST"
 
@@ -125,14 +128,17 @@ done
 # package patches.  9xxx therefore lands last — which is what we want, because
 # the board DTS must see the a64.dtsi that patch 0507 already modified
 # (it adds the hdmi_sound node and &hdmi's #sound-dai-cells).
+nboard=0
 for f in "$PATCH_DST"/9*.patch; do
 	[ -f "$f" ] || continue
 	bn=$(basename "$f")
 	case "$bn" in
-		9000-*|9010-*) ;;
-		*) note "WARNING: $bn is not a 9000-/9010- patch — check it still applies last" ;;
+		9000-*) nboard=$((nboard + 1)) ;;
+		*) note "WARNING: $bn is not a 9000- patch — check it still applies last" ;;
 	esac
 done
+[ "$nboard" -ge 1 ] || die "no 9000- board DTS patch installed in $PATCH_DST"
+note "board DTS patches: $nboard (expected 1; Wi-Fi uses mainline rtw88, no patch)"
 
 # ---- 3. strace header patches (linux-7.4 compatibility) -------------------
 echo

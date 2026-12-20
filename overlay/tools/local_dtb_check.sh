@@ -36,7 +36,7 @@
 # ----------------------------------------------------------
 #   * `make dtbs` as a whole — that compiles EVERY arm64 DTB, and LE's 227
 #     patches could break a different board while ours stays fine.
-#   * `make modules` / r8723bs.ko — a different toolchain path entirely.
+#   * `make modules` / rtw88_8723bs.ko — a different toolchain path entirely.
 #   * that `dtb-y` is actually picked up by Kbuild (the Makefile line is there;
 #     "Kbuild will choose it" is an inference, not a measurement).
 #   * anything about the device.  A DTB that compiles is not a DTB that boots.
@@ -184,5 +184,5 @@ python3 "$OVERLAY/tools/assert_board_dtb.py" "$DECOMPILED" \
 echo
 echo "RESULT: PASS — $BOARD.dtb compiles and carries every asserted node/value."
 echo "Remember what this does NOT prove (see the header of this script):"
-echo "  make dtbs as a whole, make modules / r8723bs.ko, Kbuild picking up dtb-y,"
+echo "  make dtbs as a whole, make modules / rtw88_8723bs.ko, Kbuild picking up dtb-y,"
 echo "  and above all: nothing about the device."

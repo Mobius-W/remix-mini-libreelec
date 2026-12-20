@@ -16,7 +16,7 @@
 
 ---
 
-本仓库在固定基线的 LibreELEC 上叠加板级 overlay，产出 Remix mini 专用的 kernel（`minimal`）与完整可刷镜像（`full`），复用 [remix-mini-armbian](https://github.com/Mobius-W/remix-mini-armbian) 已实机验证的硬件成果：板级 DTS、双路音频、AC200 EPHY 以太网、RTL8723BS Wi-Fi/蓝牙。硬解使用 LE 主线 `cedrus` 驱动。产物经 CI 硬断言后发布到 Release。
+本仓库在固定基线的 LibreELEC 上叠加板级 overlay，产出 Remix mini 专用的 kernel（`minimal`）与完整可刷镜像（`full`），复用 [remix-mini-armbian](https://github.com/Mobius-W/remix-mini-armbian) 已实机验证的硬件成果：板级 DTS、双路音频、AC200 EPHY 以太网、RTL8723BS 蓝牙。Wi-Fi 用 LE 主线 `rtw88_8723bs`（不再需要 staging backport）。硬解使用 LE 主线 `cedrus` 驱动。产物经 CI 硬断言后发布到 Release。
 
 > [!IMPORTANT]
 > **未上机测试。** 本仓库所有"✅"均为编译/静态层面证据（CI 断言、产物字节、分区表、md5），**没有任何一次真机启动记录**。刷机方法一节存在未闭环的引导链整合项，动手前务必读完该节与 [docs/移植对照表.md](docs/移植对照表.md)。
@@ -29,7 +29,7 @@
 | --- | --- | --- | --- |
 | SoC | Allwinner H64 / A64（`sun50iw1p1`），4×Cortex-A53 | 主线 kernel 7.4-rc6 + 板级 DTS | 编译断言：DTB 闸门（9 节点 / CMA 320 MiB / AC200 / sound-hdmi okay） |
 | 视频解码 | 全志 VE（H.264） | `cedrus`（LE 主线驱动） | 编译断言：`CONFIG_VIDEO_SUNXI_CEDRUS` 启用且绑定 `allwinner,sun50i-a64-video-engine` |
-| Wi-Fi | Realtek RTL8723BS（SDIO） | `r8723bs.ko`（9010 backport） | 编译断言：ko 实际产出（ELF aarch64，30,288,408 B） |
+| Wi-Fi | Realtek RTL8723BS（SDIO `024c:b723`） | `rtw88_8723bs.ko`（主线） | 编译断言：CI 产物证明主线 rtw88 在 v7.4-rc6 编出；LE config 已开 `CONFIG_RTW88_8723BS=m`。9010 staging backport 已于 2026-12-19 移除（两驱动注册同一 SDIO ID，且 backport 从未上机）。⚠️ 未上机，等 7.4 正式内核推送后编译测试 |
 | 蓝牙 | RTL8723BS（UART） | `hci_h5` + `btusb` | 编译断言：BT 配置链完整且 `hci_h5.c` 声明 `realtek,rtl8723bs-bt` |
 | 有线网卡 | X-Powers AC200，10/100 Mbps，RMII | `dwmac-sunxi.ko` + DTS AC200 EPHY 节点 | 编译断言：DTB 内 AC200 24 MHz 时钟 / 42 ns 延时节点 |
 | 模拟音频 | 全志内置 codec（3.5 mm） | `simple-card` + `sun4i/sun8i-codec(.analog)` + `sun4i-i2s`（全 =y 内置） | 编译行实证 |
@@ -42,15 +42,15 @@
 一切改动都在 `overlay/`，由 `overlay/tools/apply_overlay.sh` 四段式装进干净的 LibreELEC 检出（只动 LE 树内文件、打印改动、`git checkout`/`git clean` 可整体回退，脚本本身永不构建）：
 
 1. **[1/4] `scripts/uboot_helper`**：注册 `remix-mini` → DTB `sun50i-h64-remix-mini.dtb`、u-boot config `pine64_plus_defconfig`。reverse-check 先行（防重复插入）+ 块数断言（恰好 1 块）+ 经 uboot_helper 本体解析回读。
-2. **[2/4] `projects/Allwinner/patches/linux/`**：`9000` 板级 DTS（从 Armbian 实机验证过的 DTS 移植，含 `hdmi_sound`/`#sound-dai-cells` 依赖顺序说明）+ `9010` rtl8723bs 驱动 backport（66,934 行）；9xxx 保证排在 LE 包补丁之后应用。
+2. **[2/4] `projects/Allwinner/patches/linux/`**：`9000` 板级 DTS（从 Armbian 实机验证过的 DTS 移植，含 `hdmi_sound`/`#sound-dai-cells` 依赖顺序说明）；9xxx 保证排在 LE 包补丁之后应用。Wi-Fi 无需 patch —— LE 主线 `rtw88_8723bs` 已启用；原 `9010` staging backport 于 2026-12-19 移除。
 3. **[3/4] `packages/debug/strace/patches/`**：`0003`/`0004` 两个 linux-7.4 uapi 头补丁（io_uring/bpf），byte-identical vendor 自上游 LE `d45d242`；skip-if-identical，上游若改名则硬报错而非静默丢失修复。
-4. **[4/4] `projects/Allwinner/linux/linux.aarch64.conf`**：config fragment 合并（`CONFIG_RTL8723BS=m` 等），带冲突检测与"LE 已显式禁用"提示。
+4. **[4/4] `projects/Allwinner/linux/linux.aarch64.conf`**：config fragment 合并（现为纯审计清单：LE 已开齐全部所需符号，包括 `CONFIG_RTW88_8723BS=m`，无需追加任何符号），带冲突检测与"LE 已显式禁用"提示。
 
 CI 侧 `overlay/tools/ci_prepare_tree.sh` 镜像 LE `scripts/unpack` 的补丁 glob 顺序，并清掉 LE 每个 project conf 自带的 `CONFIG_INITRAMFS_SOURCE="@INITRAMFS_SOURCE@"` 占位符（裸 make 会死在 `gen_initramfs.sh`）。
 
 发布前硬校验（任一不满足直接 fail，不产出"看起来成功"的镜像）：
 
-- 六项硬件断言：`r8723bs.ko` 产出 / BT 链 / `cedrus` 绑定 / 板级 DTB（magic `d00dfeed` + `assert_board_dtb.py`，正则容忍 LE 构建 `__symbols__` 的 label 前缀，selftest 8 例）/ kernel `Image` / 模块清单；
+- 六项硬件断言：`rtw88_8723bs.ko` 产出 / BT 链 / `cedrus` 绑定 / 板级 DTB（magic `d00dfeed` + `assert_board_dtb.py`，正则容忍 LE 构建 `__symbols__` 的 label 前缀，selftest 8 例）/ kernel `Image` / 模块清单；
 - full 路线另有镜像断言：分区表、boot 分区内 `extlinux/extlinux.conf` 存在；
 - 全部产物 `SHA256SUMS`，随 Release body 发布。
 
@@ -71,7 +71,7 @@ CI 侧 `overlay/tools/ci_prepare_tree.sh` 镜像 LE `scripts/unpack` 的补丁 g
 
 | 路线 | 命令 | 产物 | Release 标签 | 耗时 |
 | --- | --- | --- | --- | --- |
-| `minimal` | `./scripts/build_mt linux` | kernel `Image` + 模块 + DTB + `r8723bs.ko` | `le-remix-mini-minimal-latest` | run 总时 ≈2 h |
+| `minimal` | `./scripts/build_mt linux` | kernel `Image` + 模块 + DTB + `rtw88_8723bs.ko` | `le-remix-mini-minimal-latest` | run 总时 ≈2 h |
 | `full` | `make image` | 完整可刷 `.img.gz`（含上述全部） | `le-remix-mini-full-latest` | run 总时 ≈5 h |
 
 触发：Actions → `build` → `Run workflow`，填 `profile`（`minimal`/`full`）与可选 `le_ref`。full 路线受磁盘探针与 opt-in 门槛保护（遵循 LibreELEC `AGENTS.md` 的"不自主跑全量镜像构建"约定）。
