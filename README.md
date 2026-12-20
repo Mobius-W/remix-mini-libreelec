@@ -19,7 +19,7 @@
 本仓库在固定基线的 LibreELEC 上叠加板级 overlay，产出 Remix mini 专用的 kernel（`minimal`）与完整可刷镜像（`full`），复用 [remix-mini-armbian](https://github.com/Mobius-W/remix-mini-armbian) 已实机验证的硬件成果：板级 DTS、双路音频、AC200 EPHY 以太网、RTL8723BS 蓝牙。Wi-Fi 用 LE 主线 `rtw88_8723bs`（不再需要 staging backport）。硬解使用 LE 主线 `cedrus` 驱动。产物经 CI 硬断言后发布到 Release。
 
 > [!IMPORTANT]
-> **未上机测试。** 本仓库所有"✅"均为编译/静态层面证据（CI 断言、产物字节、分区表、md5），**没有任何一次真机启动记录**。刷机方法一节存在未闭环的引导链整合项，动手前务必读完该节与 [docs/移植对照表.md](docs/移植对照表.md)。
+> **未上机测试。** 本仓库所有"✅"均为编译/静态层面证据（CI 断言、产物字节、分区表、md5），**没有任何一次真机启动记录**。引导链已补齐（`uboot-toc0-le.bin`，见"刷机方法"）并完成静态校验，但整条链是否真能进 LE 桌面仍待实机验证。动手前务必读完该节与 [docs/移植对照表.md](docs/移植对照表.md)。
 
 ## 硬件与状态
 
@@ -86,16 +86,19 @@ CI 侧 `overlay/tools/ci_prepare_tree.sh` 镜像 LE `scripts/unpack` 的补丁 g
 ## 刷机方法
 
 > [!WARNING]
-> **本节未闭环，且从未上机验证。** 直接整盘 raw dd 本仓库镜像会因引导链不被 BROM 接受而无法启动。
+> **引导链已补齐并通过编译校验，但整条链从未在真机上启动过。** 本仓库所有开机结论都是编译/静态证据，不是实机证据。动手前务必读完本节。
 
 设备烧了 secure boot eFuse，BROM **只认原厂签名 TOC0**（eMMC 用户区 8 KiB / SD 卡 sector 16）。而 LE 镜像 @8 KiB 是自产的**标准 `eGON.BT0`（未签名）**——整镜像写入后 BROM 会拒绝加载。FEL 始终可用（`sunxi-fel uboot` → UMS），刷坏可救。
 
-已验证的参照路径是 Armbian 的四步法（[remix-mini-armbian](https://github.com/Mobius-W/remix-mini-armbian) 快速开始 + [remix-mini-ums-uboot](https://github.com/Mobius-W/remix-mini-ums-uboot)）：Android 5.1 root → UMS 写 TOC0 引导件到 sector 16 → 写 OS 镜像 → 冷启。搬到 LE 还差两步整合，**均未完成**：
+刷机沿用 Armbian 已实机验证的 UMS 四步法（[remix-mini-armbian](https://github.com/Mobius-W/remix-mini-armbian) + [remix-mini-ums-uboot](https://github.com/Mobius-W/remix-mini-ums-uboot)）：Android 5.1 root → UMS 写 TOC0 引导件到 sector 16 → 写 OS 镜像 → 冷启。之前"搬到 LE 还差两步整合"的问题，现已补上第一步、并静态验证了第二步的输入：
 
-1. 把 LE 镜像的 boot0/U-Boot 区替换为 TOC0 引导链（或等价方案），使 BROM 放行；
-2. 验证现有 TOC0 U-Boot 能否按 LE 的 `extlinux.conf`（`LINUX /KERNEL`、`FDT /sun50i-h64-remix-mini.dtb`、`disk=UUID→STORAGE`）直接 distro-boot。
+1. ✅ **LE 专用 TOC0 引导件**：在 `remix-mini-ums-uboot` 仓库新增 `configs/remix-mini-le_defconfig` 与 `.github/workflows/toc0-le.yml`，编出 `uboot-toc0-le.bin`。它第一步沿用已验证 Armbian 引导件的 U 盘 `rescue.scr` 逃生口，第二步用 `sysboot mmc 1:1 any ${scriptaddr} /extlinux/extlinux.conf` 读 LE 的 boot 脚本，再由 pxe_utils 走 `booti` 引导 `KERNEL`。CI 断言 TOC0 头、`sysboot`/`booti` 编入、BOOTCOMMAND 字符串齐全。
+2. ✅ **boot 脚本落点已实测**（2026-12-20，离线解析 CI run `48849633843` 的真实 full 镜像）：p1 = FAT16 卷标 `LIBREELEC` @LBA8192，`/extlinux/extlinux.conf` 实测内容为 `LINUX /KERNEL` + `FDT /sun50i-h64-remix-mini.dtb` + `APPEND boot=UUID=… disk=UUID=…`，与 defconfig 的 sysboot 路径逐项吻合。
+3. ⚠️ **仍未证**：`sysboot → pxe_utils → booti` 这条交接在真机上跑通、以及 LE 的 busybox init 用 `disk=UUID` 挂载 `STORAGE`（p2）成功后能进桌面。这一步只能靠实际刷机验证。
 
-上机前先在 Linux 主机跑 [`tools/inspect_le_image.sh`](tools/inspect_le_image.sh)（需要 losetup/mount，macOS 不行）核对 boot 脚本落点与 overlay 生效情况；结论回填 [docs/移植对照表.md](docs/移植对照表.md)。
+刷机时把四步法里的**引导件换成 `uboot-toc0-le.bin`**（OS 镜像仍是本仓库 full 路线的 `.img.gz`），其余步骤与 Armbian 完全相同。逃生口不变：插带 `rescue.scr` 的 U 盘冷启可进 U-Boot 提示符、eMMC 仍可见，不会变砖。
+
+上机前先在 Linux 主机跑 [`tools/inspect_le_image.sh`](tools/inspect_le_image.sh)（需要 losetup/mount，macOS 不行）核对实际要刷的那张镜像的 boot 脚本落点（每次重建 APPEND 里的 UUID 会变）；结论回填 [docs/移植对照表.md](docs/移植对照表.md)。
 
 ## 安全边界
 
@@ -106,6 +109,7 @@ CI 侧 `overlay/tools/ci_prepare_tree.sh` 镜像 LE `scripts/unpack` 的补丁 g
 - [docs/移植对照表.md](docs/移植对照表.md) —— Armbian → LE 移植逐项对照，每项标证据等级，未证项不写成已证；
 - [docs/upstream-pc-vs-overlay.diff](docs/upstream-pc-vs-overlay.diff) —— 与上游参照实现的差异；
 - [tools/inspect_le_image.sh](tools/inspect_le_image.sh) —— Linux 侧镜像检视（boot 落点 / overlay 生效两问）；
+- `overlay/u-boot/remix-mini-le_defconfig` —— LE 版 TOC0 引导件的 defconfig，副本与构建 workflow 在 `remix-mini-ums-uboot` 的 `configs/remix-mini-le_defconfig` 与 `.github/workflows/toc0-le.yml`；
 - `overlay/` —— 全部板级改动与工具（`apply_overlay.sh` / `ci_prepare_tree.sh` / `assert_board_dtb.py` / `seed_sources.sh`）。
 
 ## 致谢

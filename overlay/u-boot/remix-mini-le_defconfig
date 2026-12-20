@@ -23,17 +23,17 @@
 # hand-off below is wrong, put a rescue.scr on a U-disk, cold boot, and you
 # get a U-Boot prompt with the eMMC still exposed.  Nothing is bricked.
 #
-# ⚠ WHAT IS PROVEN HERE, AND WHAT IS STILL NOT (updated 2026-12-11)
+# WHAT IS PROVEN HERE, AND WHAT IS STILL NOT (updated 2026-12-20)
 # ------------------------------------------------------------------
 # The previous version of this file scanned eMMC for `boot.scr` /
 # `extlinux/boot.scr` / `boot/boot.scr`.  That was a best-effort guess written
 # without an LE image, and it is now known to be **dead**: LibreELEC's
 # scripts/mkimage never writes a boot.scr for Allwinner.  What it writes is
-# `extlinux/extlinux.conf` on the FAT32 boot partition, containing
+# `extlinux/extlinux.conf` on the boot partition, containing
 # `LINUX /KERNEL`, `FDT /<dtb>` and `APPEND boot=UUID=… disk=UUID=…`
 # (scripts/mkimage:258-263).  So the scan list could never match anything.
 #
-# The replacement is grounded in upstream source, not in another guess:
+# The replacement is grounded in upstream source AND in a real LE image:
 #   * u-boot's `sysboot` reads extlinux.conf and hands the LABEL to
 #     boot/pxe_utils.c, which loads LINUX/FDT/INITRD and then dispatches on the
 #     image format.  When the image is not legacy/uImage or FIT
@@ -47,13 +47,29 @@
 #     SDRAM_OFFSET(0080000) = 0x40080000, scriptaddr = SDRAM_OFFSET(FC00000) =
 #     0x4fc00000, both inside the 2 GiB window and clear of each other.
 #
+# MEASURED 2026-12-20 against the real full image from CI run 48849633843
+# (tools/inspect_le_image.sh, parsed offline from the .img.gz — no mount):
+#   * MBR p1 = type 0x0c, start LBA 8192 (4 MiB), 512 MiB, volume label
+#     LIBREELEC.  Filesystem is **FAT16** (not FAT32), 512 B/sector,
+#     16 sectors/cluster.  `sysboot mmc 1:1 any ...` handles FAT16 via `any`,
+#     so no command change is needed — but the filesystem is FAT16.
+#   * `/extlinux/extlinux.conf` is present (209 B) and reads exactly:
+#       LABEL LibreELEC
+#         LINUX /KERNEL
+#         FDT /sun50i-h64-remix-mini.dtb
+#         APPEND boot=UUID=1112-4102 disk=UUID=87e71549-... quiet ...
+#     So the primary path `/extlinux/extlinux.conf` is CONFIRMED; the `/boot/`
+#     prefixed fallback is not present on this image but is kept harmlessly.
+#   * `/KERNEL` (25,831,432 B) and `/sun50i-h64-remix-mini.dtb` (43,459 B)
+#     are both present at the p1 root, matching the FDT/LINUX lines.  The DTB
+#     short name in the FAT directory is SUN50I~1.DTB; its LFN reassembles to
+#     the exact `sun50i-h64-remix-mini.dtb` the extlinux.conf asks for.
+#   * p2 = type 0x83, 32 MiB, is the STORAGE partition (LE's writable overlay).
+#
 # STILL UNPROVEN (do not treat "boots straight into LE" as established):
-#   * that `mmc 1:1` is the eMMC boot partition for an LE-written MBR.  It is
-#     for the Armbian layout, which this board has booted, but LE's partition
-#     table is produced by scripts/mkimage and has not been inspected on a real
-#     image yet.
-#   * that sysboot's FDT handling picks up LE's `FDT /<dtb>` line for *this*
-#     board's dtb rather than a default.
+#   * that sysboot's FDT handling picks the FDT line for *this* board rather
+#     than a default — the file exists and the line is correct, but the actual
+#     sysboot->pxe_utils->booti handoff has not run on hardware.
 #   * the whole chain on hardware.  The escape hatch below is what makes those
 #     unknowns recoverable rather than fatal.
 #
@@ -68,7 +84,10 @@
 #
 #     tools/inspect_le_image.sh <LE-image>.img
 #
-# and confirm the boot partition really is mmc 1:1 holding extlinux/extlinux.conf.
+# The 2026-12-20 run of this check (offline parse of run 48849633843's image)
+# already confirms mmc 1:1 holds /extlinux/extlinux.conf with LINUX /KERNEL and
+# FDT /sun50i-h64-remix-mini.dtb.  Re-run it against whatever image you actually
+# flash, since a rebuild can change the UUIDs in APPEND.
 
 CONFIG_ARM=y
 CONFIG_ARCH_SUNXI=y
