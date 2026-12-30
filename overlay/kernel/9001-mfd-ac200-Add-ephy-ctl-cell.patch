@@ -1,0 +1,28 @@
+From: Qoder <qoder@localhost>
+Subject: [PATCH] mfd: ac200: Add ephy-ctl cell to enable Ethernet PHY control
+
+The 2026 refactor of drivers/mfd/ac200.c (commit 1d53aa3f57) dropped the
+ac200-ephy-ctl cell from the cell table.  LE's 0602 patch adds the
+ephy-ctl driver but no device creator, so the DT child
+"ethernet-phy-control" never becomes a platform device -> no clock/reset
+provider exists -> dwmac-sun8i MDIO registration returns -EPROBE_DEFER
+forever -> no eth0.
+
+Add the ephy-ctl cell back with of_compatible matching so the MFD core
+creates the platform device from the DT child node.
+
+Signed-off-by: Qoder <qoder@localhost>
+---
+diff --git a/drivers/mfd/ac200.c b/drivers/mfd/ac200.c
+--- a/drivers/mfd/ac200.c
++++ b/drivers/mfd/ac200.c
+@@ -84,6 +84,7 @@
+ static const struct mfd_cell ac200_cells[] = {
+ 	AC200_CELL("ac200-codec", ac200_codec_supplies, NULL),
+ 	AC200_CELL("ac200-tve", ac200_tve_supplies, ac200_tve_resources),
++	{ .name = "ac200-ephy-ctl", .of_compatible = "x-powers,ac200-ephy-ctl" },
+ };
+ 
+ static const struct mfd_cell ac200_noirq_cells[] = {
+-- 
+2.39.0
