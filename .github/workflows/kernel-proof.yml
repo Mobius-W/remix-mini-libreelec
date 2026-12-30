@@ -308,6 +308,35 @@ jobs:
             || { echo "hci_h5.o is no longer built"; exit 1; }
           echo "  hci_h5.c claims realtek,rtl8723bs-bt — BT will bind"
 
+      - name: Build bootable Image
+        # WHY THIS STEP EXISTS — measured 2026-12-30, runs 52680943341/52680925711.
+        #
+        # The device's /flash/KERNEL is a bootable arm64 Image, but this job
+        # only ever built vmlinux (ELF, for modpost) and modules.  The 9001
+        # ephy-ctl patch landed in the tree (log: "patching file
+        # drivers/mfd/ac200.c") but no Image artifact came out, so the fix
+        # could not be flashed.  vmlinux.o already exists from the step above,
+        # so `make Image` is just link + objcopy — minutes, not the full build.
+        # Upload it as its own artifact so a later assert failure cannot take
+        # the finished kernel down with it (same reasoning as build.yml's full
+        # route copying the image before the inspection steps).
+        run: |
+          set -euo pipefail
+          KT=$(grep '^KERNEL_TREE=' prepare.log | cut -d= -f2)
+          mkdir -p out
+          if make -C "$KT" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+               Image -j"$(nproc)" > out/build-image.log 2>&1; then
+            tail -20 out/build-image.log
+          else
+            echo "--- last 120 lines of build-image.log ---"
+            tail -120 out/build-image.log
+            exit 1
+          fi
+          [ -f "$KT/arch/arm64/boot/Image" ] || { echo "FAIL: Image not produced"; exit 1; }
+          ls -l "$KT/arch/arm64/boot/Image"
+          cp "$KT/arch/arm64/boot/Image" out/Image
+          gzip -f out/build-image.log
+
       - name: Upload modules
         if: always()
         uses: actions/upload-artifact@v4
@@ -317,6 +346,14 @@ jobs:
             prepare.log
             out/
           if-no-files-found: warn
+
+      - name: Upload bootable Image
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-image
+          path: out/Image
+          if-no-files-found: error
 
   # ------------------------------------------------------------------
   # Job 3: opt-in.  LibreELEC's own build system, i.e. the only job that
