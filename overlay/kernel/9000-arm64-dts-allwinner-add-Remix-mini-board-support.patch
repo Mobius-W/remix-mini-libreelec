@@ -2,7 +2,7 @@ diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h64-remix-mini.dts b/arch/arm6
 new file mode 100644
 --- /dev/null
 +++ b/arch/arm64/boot/dts/allwinner/sun50i-h64-remix-mini.dts
-@@ -0,0 +1,678 @@
+@@ -0,0 +1,695 @@
 +// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
 +// Copyright (c) 2023 ARM Ltd.
 +//
@@ -631,6 +631,23 @@ new file mode 100644
 +		compatible = "ethernet-phy-id0044.1400",
 +			     "ethernet-phy-ieee802.3-c22";
 +		reg = <1>;
++		/*
++		 * 2026-12-30 方案 B (9001 + restored clocks/resets):
++		 *
++		 * kernel 7.4-rc6's AC200 MFD (commit 1d53aa3f57) dropped the
++		 * ac200-ephy-ctl cell, so LE's 0602 ephy-ctl driver had no device
++		 * creator and &ac200_ephy_ctl had no clock/reset provider.
++		 * 9001-mfd-ac200-Add-ephy-ctl-cell.patch restores the cell via
++		 * of_compatible = "x-powers,ac200-ephy-ctl", so the DT child
++		 * becomes a platform device and provides the gate clock + reset.
++		 *
++		 * 方案 A (deleting clocks/resets) is PROVEN INSUFFICIENT on-device:
++		 * eth0 appears and the PHY ID reads, but `ip link set eth0 up`
++		 * times out and Link detected: no, because ac200_ephy_config_init()
++		 * needs the ephy-ctl gate clock for analog tuning.  Matches the
++		 * upstream LE x96-mate wiring (patch 0717), where reset-names must
++		 * be "phy" for phylib to release the reset.
++		 */
 +		clocks = <&ac200_ephy_ctl>;
 +		resets = <&ac200_ephy_ctl>;
 +		reset-names = "phy";

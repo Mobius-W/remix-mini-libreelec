@@ -135,6 +135,14 @@ def cells(body, prop):
     return [int(tok, 0) for tok in re.findall(r"0x[0-9a-fA-F]+|\d+", m.group(1))]
 
 
+def strings(body, prop):
+    """Return the quoted strings of `prop`, or None."""
+    m = re.search(re.escape(prop) + r"\s*=\s*([^;]*);", body)
+    if not m:
+        return None
+    return re.findall(r'"([^"]*)"', m.group(1))
+
+
 def check(text):
     """Return a list of failure messages.  Empty list == the DTB is good."""
     fails = []
@@ -172,6 +180,24 @@ def check(text):
             fails.append("ac200-clock pwms = %s, expected 4 cells with period %d"
                          % (pwms, AC200_PERIOD_NS))
 
+    # AC200 EPHY must consume the ephy-ctl clock/reset provider.  On 2026-12-30
+    # 方案 A deleted these properties; eth0 appeared and the PHY ID read, but
+    # `ip link set eth0 up` timed out with Link detected: no because
+    # ac200_ephy_config_init() needs the ephy-ctl gate clock for analog tuning.
+    # 9001 restores the MFD device creator; these properties must stay wired.
+    phy_body = block(text, "ethernet-phy@1")
+    if phy_body is not None:
+        for prop in ("clocks", "resets"):
+            val = cells(phy_body, prop)
+            if not val or val[0] == 0:
+                fails.append("ethernet-phy@1 %s = %s, expected a nonzero "
+                             "ac200_ephy_ctl phandle" % (prop, val))
+        names = strings(phy_body, "reset-names")
+        if not names or "phy" not in names:
+            fails.append("ethernet-phy@1 reset-names = %s, expected 'phy' "
+                         "(phylib releases the reset by this name)"
+                         % (names,))
+
     # HDMI audio must be enabled.  status is a string property, and an
     # inherited `status = "disabled"` from the base dtsi is the easy mistake.
     hdmi_body = block(text, "sound-hdmi")
@@ -205,6 +231,13 @@ def report(text):
                   "phandle %#x)" % (freq[0], pwms[2], pwms[0]))
         else:
             print("  AC200 clock: freq=%s pwms=%s" % (freq, pwms))
+    phy_body = block(text, "ethernet-phy@1")
+    if phy_body is not None:
+        clk = cells(phy_body, "clocks")
+        rst = cells(phy_body, "resets")
+        names = strings(phy_body, "reset-names")
+        print("  AC200 EPHY ephy-ctl wiring: clocks=%s resets=%s reset-names=%s"
+              % (clk, rst, names))
     hdmi_body = block(text, "sound-hdmi")
     if hdmi_body is not None and "okay" in hdmi_body:
         print("  sound-hdmi enabled ok")
@@ -231,7 +264,13 @@ GOOD = """\
 			compatible = "x-powers,ac200-ephy-ctl";
 		};
 		ethernet-phy@1 {
+			compatible = "ethernet-phy-id0044.1400", "ethernet-phy-ieee802.3-c22";
 			reg = <1>;
+			clocks = <0x43>;
+			resets = <0x42>;
+			reset-names = "phy";
+			reset-assert-us = <0x2710>;
+			reset-deassert-us = <0xc350>;
 		};
 	};
 	pmic@3a3 {
@@ -309,6 +348,16 @@ def selftest():
         ("ac200-clock node deleted entirely",
          re.sub(r"\tac200-clock \{.*?\n\t\};\n", "", GOOD, flags=re.S),
          "ac200-clock"),
+        # 方案 A (2026-12-30): deleting clocks/resets makes eth0 appear but
+        # leaves Link detected: no.  The gate must reject this DTB.
+        ("方案 A: PHY clocks/resets removed",
+         GOOD.replace("\t\t\tclocks = <0x43>;\n", "")
+             .replace("\t\t\tresets = <0x42>;\n", "")
+             .replace('\t\t\treset-names = "phy";\n', ""),
+         "ethernet-phy@1 clocks"),
+        ("PHY reset-names missing 'phy'",
+         GOOD.replace('reset-names = "phy";', 'reset-names = "wrong";'),
+         "reset-names"),
     ]
 
     rc = 0

@@ -307,6 +307,7 @@ jobs:
           grep -q 'hci_h5.o' "$KT/drivers/bluetooth/Makefile" \
             || { echo "hci_h5.o is no longer built"; exit 1; }
           echo "  hci_h5.c claims realtek,rtl8723bs-bt — BT will bind"
+          bash remix-mini-libreelec/overlay/tools/assert_kernel_config.sh "$CONF"
 
       - name: Build bootable Image
         # WHY THIS STEP EXISTS — measured 2026-12-30, runs 52680943341/52680925711.

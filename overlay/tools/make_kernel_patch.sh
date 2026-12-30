@@ -31,7 +31,11 @@ REL="arch/arm64/boot/dts/allwinner"
 
 [ -f "$DTS_SRC" ] || { echo "ERROR: missing $DTS_SRC" >&2; exit 1; }
 
-TMP=$(mktemp -d)
+# macOS `mktemp -d` ignores $TMPDIR and always uses /var/folders, which is a
+# different volume from /Volumes/HDD and makes the final `mv "$TMP/patch.txt" "$OUT"`
+# fail with EXDEV.  Pass an explicit template so the temp dir lands on the
+# output volume when TMPDIR is set there.
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/remix-mini-patch.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 # ---- 1. sanity: the DTS must actually parse -----------------------------

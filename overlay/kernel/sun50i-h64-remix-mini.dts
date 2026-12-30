@@ -627,26 +627,27 @@
 			     "ethernet-phy-ieee802.3-c22";
 		reg = <1>;
 		/*
-		 * LE fix (方案 A): removed clocks/resets/reset-names properties.
+		 * 2026-12-30 方案 B (9001 + restored clocks/resets):
 		 *
-		 * Root cause: kernel 7.4-rc6's AC200 MFD (commit 1d53aa3f57,
-		 * 2026-09-22) only creates ac200-codec + ac200-tve cells; the
-		 * ac200-ephy-ctl cell was dropped in the 2026 refactor.  LE's
-		 * 0602 patch adds the ephy-ctl driver but no device creator,
-		 * so the DT child "ethernet-phy-control" never becomes a
-		 * platform device → no clock/reset provider exists.
+		 * kernel 7.4-rc6's AC200 MFD (commit 1d53aa3f57) dropped the
+		 * ac200-ephy-ctl cell, so LE's 0602 ephy-ctl driver had no device
+		 * creator and &ac200_ephy_ctl had no clock/reset provider.
+		 * 9001-mfd-ac200-Add-ephy-ctl-cell.patch restores the cell via
+		 * of_compatible = "x-powers,ac200-ephy-ctl", so the DT child
+		 * becomes a platform device and provides the gate clock + reset.
 		 *
-		 * Result: dwmac-sun8i MDIO registration returns -EPROBE_DEFER
-		 * forever (clocks = <&ac200_ephy_ctl> unresolvable) → no eth0.
-		 *
-		 * Fix: rely on AC200 EPHY hardware default state (PHY self-starts
-		 * with 24MHz input clock from ac200_pwm_clk).  Mainline binding
-		 * x-powers,ac200.yaml says "The Ethernet PHY is described
-		 * separately on its MDIO bus" — no explicit clock/reset needed.
-		 *
-		 * If PHY reads as all-zeros after this change, fall back to
-		 * 方案 B: add ephy-ctl cell to ac200.c MFD + CI kernel rebuild.
+		 * 方案 A (deleting clocks/resets) is PROVEN INSUFFICIENT on-device:
+		 * eth0 appears and the PHY ID reads, but `ip link set eth0 up`
+		 * times out and Link detected: no, because ac200_ephy_config_init()
+		 * needs the ephy-ctl gate clock for analog tuning.  Matches the
+		 * upstream LE x96-mate wiring (patch 0717), where reset-names must
+		 * be "phy" for phylib to release the reset.
 		 */
+		clocks = <&ac200_ephy_ctl>;
+		resets = <&ac200_ephy_ctl>;
+		reset-names = "phy";
+		reset-assert-us = <10000>;
+		reset-deassert-us = <50000>;
 	};
 };
 

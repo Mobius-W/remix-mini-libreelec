@@ -381,6 +381,9 @@ jobs:
             || { echo "hci_h5.o is no longer built"; exit 1; }
           echo "  hci_h5 binds realtek,rtl8723bs-bt — BT will attach"
 
+          echo "== 2b. Armbian-parity kernel config =="
+          bash ../remix-mini-libreelec/overlay/tools/assert_kernel_config.sh "$CONF"
+
           echo "== 3. hardware decode: LE's mainline cedrus =="
           grep -qE '^CONFIG_VIDEO_SUNXI_CEDRUS=[ym]' "$CONF" \
             || { echo "FAIL: CONFIG_VIDEO_SUNXI_CEDRUS not enabled"; exit 1; }
