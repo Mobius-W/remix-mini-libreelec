@@ -463,6 +463,13 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # `gh` shells out to git to resolve the repo when no -R is given; this
+          # step runs at the workspace root, which is not a checkout (the clone
+          # lives in ./remix-mini-libreelec), so gh died with
+          # "fatal: not a git repository" on every run through 52937803627
+          # (step swallowed by continue-on-error).  Point gh at the repo via
+          # GH_REPO; 52973823443-style manual publishes were the workaround.
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           TAG="le-remix-mini-${PROFILE}-latest"
