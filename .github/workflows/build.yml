@@ -472,12 +472,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          TAG="le-remix-mini-${PROFILE}-latest"
-          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          # 2026-12-31: publish to a RUN-SCOPED tag, never to `-latest`.
+          # The `-latest` releases are the human-curated, on-device-verified
+          # artifacts (e.g. le-remix-mini-full-latest = run 52937803627); the
+          # previous `gh release delete ...-latest --cleanup-tag` meant any
+          # push-triggered rebuild silently replaced that verified release
+          # with an untested one.  Run-scoped tags are immutable and safe.
+          TAG="le-remix-mini-${PROFILE}-run${GITHUB_RUN_ID}"
           i=1
           while true; do
             if gh release create "$TAG" out/* \
-                --title "LibreELEC Remix mini ($PROFILE) — $(date -u '+%Y-%m-%d %H:%M UTC')" \
+                --title "LibreELEC Remix mini ($PROFILE) — run ${GITHUB_RUN_ID} — $(date -u '+%Y-%m-%d %H:%M UTC')" \
                 --notes-file out/SHA256SUMS; then
               echo "published $TAG to Release"
               break

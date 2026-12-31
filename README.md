@@ -8,7 +8,7 @@
 ![Device](https://img.shields.io/badge/Device-Allwinner%20H64-0A84FF?style=flat-square)
 ![LibreELEC](https://img.shields.io/badge/LibreELEC-13.0--devel-5E5CE6?style=flat-square)
 ![Kernel](https://img.shields.io/badge/Kernel-7.4--rc6-5E5CE6?style=flat-square)
-![Status](https://img.shields.io/badge/Status-%E6%9C%AA%E4%B8%8A%E6%9C%BA%E6%B5%8B%E8%AF%95-D1242F?style=flat-square)
+![Status](https://img.shields.io/badge/Status-%E5%B7%B2%E4%B8%8A%E6%9C%BA%E9%AA%8C%E8%AF%81-2EA043?style=flat-square)
 
 [硬件与状态](#硬件与状态) · [打包逻辑](#打包逻辑) · [依赖](#依赖) · [两条编译路线](#两条编译路线) · [刷机方法](#刷机方法) · [安全边界](#安全边界) · [文档索引](#文档索引) · [致谢](#致谢)
 
@@ -18,24 +18,26 @@
 
 本仓库在固定基线的 LibreELEC 上叠加板级 overlay，产出 Remix mini 专用的 kernel（`minimal`）与完整可刷镜像（`full`），复用 [remix-mini-armbian](https://github.com/Mobius-W/remix-mini-armbian) 已实机验证的硬件成果：板级 DTS、双路音频、AC200 EPHY 以太网、RTL8723BS 蓝牙。Wi-Fi 用 LE 主线 `rtw88_8723bs`（不再需要 staging backport）。硬解使用 LE 主线 `cedrus` 驱动。产物经 CI 硬断言后发布到 Release。
 
-> [!IMPORTANT]
-> **未上机测试。** 本仓库所有"✅"均为编译/静态层面证据（CI 断言、产物字节、分区表、md5），**没有任何一次真机启动记录**。引导链已补齐（`uboot-toc0-le.bin`，见"刷机方法"）并完成静态校验，但整条链是否真能进 LE 桌面仍待实机验证。动手前务必读完该节与 [docs/移植对照表.md](docs/移植对照表.md)。
+> [!NOTE]
+> **2026-12-31 定稿：已上机验证。** full 镜像（run [52937803627](https://github.com/Mobius-W/remix-mini-libreelec/actions/runs/52937803627)，`.img.gz` sha256 `8b9ebf9a…`）+ TOC0-LE 引导件 `uboot-toc0-le.bin`（`d4d4922a…`，BL31 先释放 DMA 门控与复位再写 `DMA_SEC=0xff`）已在真机冷启进入 Kodi，**全部外设实测通过**：以太网（AC200）、Wi-Fi（rtw88_8723bs）、蓝牙（hci0）、3.5 mm + HDMI 音频、H.264 硬解（cedrus）、HDMI 1080p、IR/USB/RTC、调频与温控。下文"编译断言"等表述是验证过程的历史记录，最终结论以本节为准；完整证据矩阵见 [docs/定稿-20261231.md](docs/定稿-20261231.md)。
 
 ## 硬件与状态
 
-状态列只写证据等级：`编译断言` = CI 检查通过；`编译行` = 构建日志/配置实证；`未证` = 没有任何证据。
+状态列写的是**实机证据**（2026-12-31，LE 7.4-rc6，冷启后采集）；括号内是验证时的关键证据。
 
 | 部件 | 硬件 | 驱动 | 状态 |
 | --- | --- | --- | --- |
-| SoC | Allwinner H64 / A64（`sun50iw1p1`），4×Cortex-A53 | 主线 kernel 7.4-rc6 + 板级 DTS | 编译断言：DTB 闸门（9 节点 / CMA 320 MiB / AC200 / sound-hdmi okay） |
-| 视频解码 | 全志 VE（H.264） | `cedrus`（LE 主线驱动） | 编译断言：`CONFIG_VIDEO_SUNXI_CEDRUS` 启用且绑定 `allwinner,sun50i-a64-video-engine` |
-| Wi-Fi | Realtek RTL8723BS（SDIO `024c:b723`） | `rtw88_8723bs.ko`（主线） | 编译断言：CI 产物证明主线 rtw88 在 v7.4-rc6 编出；LE config 已开 `CONFIG_RTW88_8723BS=m`。9010 staging backport 已于 2026-12-19 移除（两驱动注册同一 SDIO ID，且 backport 从未上机）。⚠️ 未上机，等 7.4 正式内核推送后编译测试 |
-| 蓝牙 | RTL8723BS（UART） | `hci_h5` + `btusb` | 编译断言：BT 配置链完整且 `hci_h5.c` 声明 `realtek,rtl8723bs-bt` |
-| 有线网卡 | X-Powers AC200，10/100 Mbps，RMII | `dwmac-sunxi.ko` + DTS AC200 EPHY 节点 | 编译断言：DTB 内 AC200 24 MHz 时钟 / 42 ns 延时节点 |
-| 模拟音频 | 全志内置 codec（3.5 mm） | `simple-card` + `sun4i/sun8i-codec(.analog)` + `sun4i-i2s`（全 =y 内置） | 编译行实证 |
-| HDMI 音频 | 全志 HDMI audio（i2s2） | `sunxi-hdmi` + `dw-hdmi-i2s-audio`（=y） | 编译行实证 |
-| 显示 | DesignWare HDMI TX | `dw-hdmi` | extlinux.conf 写入 `video=HDMI-A-1:1920x1080@60`；未证 |
-| 整机启动 | — | — | ❌ **未上机**，零启动记录 |
+| SoC | Allwinner H64 / A64（`sun50iw1p1`），4×Cortex-A53 | 主线 kernel 7.4-rc6 + 板级 DTS | ✅ 实机：4×A53，648–1152 MHz（schedutil），2 热区 55–57 °C |
+| 视频解码 | 全志 VE（H.264） | `cedrus`（LE 主线驱动） | ✅ 实机：`/dev/video0`，Kodi `CDVDVideoCodecDRMPRIME::Open - using decoder H.264` |
+| Wi-Fi | Realtek RTL8723BS（SDIO `024c:b723`） | `rtw88_8723bs.ko`（主线） | ✅ 实机：`wlan0` 上线，`connmanctl connect` 获取 IP 并 ping 通；9010 staging backport 已于 2026-12-19 移除 |
+| 蓝牙 | RTL8723BS（UART） | `hci_h5` + `btusb` | ✅ 实机：`hci0` UP RUNNING，加载 `rtl8723bs_fw.bin` / `rtl8723bs_config.bin` |
+| 有线网卡 | X-Powers AC200，10/100 Mbps，RMII | `dwmac-sunxi.ko` + DTS AC200 EPHY 节点 | ✅ 实机：`eth0` 100 Mb/s，收发正常 |
+| 模拟音频 | 全志内置 codec（3.5 mm） | `simple-card` + `sun4i/sun8i-codec(.analog)` + `sun4i-i2s`（全 =y 内置） | ✅ 实机：card1，停 Kodi 后 `aplay -D hw:1,0` rc=0 |
+| HDMI 音频 | 全志 HDMI audio（i2s2） | `sunxi-hdmi` + `dw-hdmi-i2s-audio`（=y） | ✅ 实机：card0，`aplay -D hw:0,0` rc=0；`DMA_SEC=0xFF`、IRQ 15 持续增长 |
+| 显示 | DesignWare HDMI TX | `dw-hdmi` | ✅ 实机：HDMI-A-1 connected 1920×1080 |
+| 红外 / USB / RTC | sunxi-ir / EHCI+OHCI / AXP803 | 主线 | ✅ 实机：rc0/input4、lefant 遥控器、`/dev/rtc0` |
+| eMMC | 15.26 GB | `mmcblk2` | ✅ 实机：p1 FAT 512 MiB（`boot=UUID=3112-2131`）+ p2 ext4 14.7 GiB（`disk=UUID=ccd94970-…`） |
+| 整机启动 | TOC0 → sysboot extlinux → booti → Kodi | — | ✅ **已上机，冷启进 Kodi** |
 
 ## 打包逻辑
 
@@ -71,34 +73,34 @@ CI 侧 `overlay/tools/ci_prepare_tree.sh` 镜像 LE `scripts/unpack` 的补丁 g
 
 | 路线 | 命令 | 产物 | Release 标签 | 耗时 |
 | --- | --- | --- | --- | --- |
-| `minimal` | `./scripts/build_mt linux` | kernel `Image` + 模块 + DTB + `rtw88_8723bs.ko` | `le-remix-mini-minimal-latest` | run 总时 ≈2 h |
-| `full` | `make image` | 完整可刷 `.img.gz`（含上述全部） | `le-remix-mini-full-latest` | run 总时 ≈5 h |
+| `minimal` | `./scripts/build_mt linux` | kernel `Image` + 模块 + DTB + `rtw88_8723bs.ko` | 自动发布到 run 级标签 `le-remix-mini-minimal-run<RUN_ID>`；`-latest` 仅人工收录 | run 总时 ≈2 h |
+| `full` | `make image` | 完整可刷 `.img.gz`（含上述全部） | 自动发布到 run 级标签 `le-remix-mini-full-run<RUN_ID>`；已验证定稿在 `le-remix-mini-full-latest` | run 总时 ≈5 h |
+
+> 2026-12-31 起 CI 只写 run 级标签（不可变），不再自动删改 `-latest`；`-latest` 只收录经上机验证的定稿（当前 `le-remix-mini-full-latest` = run 52937803627）。
 
 触发：Actions → `build` → `Run workflow`，填 `profile`（`minimal`/`full`）与可选 `le_ref`。full 路线受磁盘探针与 opt-in 门槛保护（遵循 LibreELEC `AGENTS.md` 的"不自主跑全量镜像构建"约定）。
 
-当前基线（2026-12-11/12）：
+当前基线（2026-12-31 定稿）：
 
-- full：[run 48849633843](https://github.com/Mobius-W/remix-mini-libreelec/actions/runs/48849633843) 成功，镜像解压后 575,668,224 B，`.img.gz` sha256 `66bd2ae6…beccced714`，[Release](https://github.com/Mobius-W/remix-mini-libreelec/releases/tag/le-remix-mini-full-latest)；
-- minimal：[run 48849938810](https://github.com/Mobius-W/remix-mini-libreelec/actions/runs/48849938810) 成功，[Release](https://github.com/Mobius-W/remix-mini-libreelec/releases/tag/le-remix-mini-minimal-latest)。
+- full：[run 52937803627](https://github.com/Mobius-W/remix-mini-libreelec/actions/runs/52937803627) 成功（5h08m），`.img.gz` 179,524,990 B / sha256 `8b9ebf9a…951e795c`，解压 `.img` 575,668,224 B / sha256 `a9d76145…c9e9fe7edd`，`Image` `b597a328…`，板级 DTB `bd11dbcc…`；[Release](https://github.com/Mobius-W/remix-mini-libreelec/releases/tag/le-remix-mini-full-latest)。**已真机冷启验证**；
+- minimal：[run 48849938810](https://github.com/Mobius-W/remix-mini-libreelec/actions/runs/48849938810) 成功，[Release](https://github.com/Mobius-W/remix-mini-libreelec/releases/tag/le-remix-mini-minimal-latest)；
+- 引导件：`remix-mini-ums-uboot` [v1.1](https://github.com/Mobius-W/remix-mini-ums-uboot/releases/tag/v1.1) 的 `uboot-toc0-le.bin`（921,021 B，sha256 `d4d4922a…889efbc`）；
+- 本地定稿文件夹（LE 镜像 + Armbian 基线 + 引导件 + 校验清单）：`/Users/wcg/Downloads/Armbian/Remix mini/`。
 
 镜像结构（已逐字节核验）：MBR@0；`eGON.BT0`@8 KiB；U-Boot@16 KiB；p1 FAT32 512 MiB@4 MiB = `KERNEL` + `SYSTEM`（squashfs 根文件系统）+ 板级 DTB + `extlinux/extlinux.conf` + `overlays/`（含 `sun50i-a64-pine64-wifi-bt.dtbo`）；p2 ext4 32 MiB@516 MiB = `STORAGE`。`KERNEL`/`SYSTEM` 自带 md5 旁证文件。
 
 ## 刷机方法
 
-> [!WARNING]
-> **引导链已补齐并通过编译校验，但整条链从未在真机上启动过。** 本仓库所有开机结论都是编译/静态证据，不是实机证据。动手前务必读完本节。
+> [!IMPORTANT]
+> **整条引导链已在真机验证。** 设备烧了 secure boot eFuse，BROM **只认原厂签名 TOC0**（eMMC 用户区 8 KiB / SD 卡 sector 16）；LE 镜像 @8 KiB 是自产的标准 `eGON.BT0`（未签名），整镜像写入后 BROM 会拒绝加载。因此必须先用 `uboot-toc0-le.bin`（TOC0 格式、含签名的引导封装）覆盖 eMMC sector 16，再由它 `sysboot` 读 LE 的 `extlinux/extlinux.conf`、`booti` 引导 `KERNEL`。该件 `d4d4922a…` 已验证可冷启进 Kodi。
 
-设备烧了 secure boot eFuse，BROM **只认原厂签名 TOC0**（eMMC 用户区 8 KiB / SD 卡 sector 16）。而 LE 镜像 @8 KiB 是自产的**标准 `eGON.BT0`（未签名）**——整镜像写入后 BROM 会拒绝加载。FEL 始终可用（`sunxi-fel uboot` → UMS），刷坏可救。
+刷机沿用 Armbian 已实机验证的 UMS 四步法（[remix-mini-armbian](https://github.com/Mobius-W/remix-mini-armbian) + [remix-mini-ums-uboot](https://github.com/Mobius-W/remix-mini-ums-uboot)）：从现有 root 系统（Android 5.1 root 或 Armbian/LE root SSH）写 `uboot-ums-toc0.bin` 到 sector 16 → 冷启出 `UMS disk 0` → `tools/flash_ums_libreelec.sh` 整盘写 LE 镜像并把 `uboot-toc0-le.bin` 覆盖到 LBA16 → 冷启进 LE。
 
-刷机沿用 Armbian 已实机验证的 UMS 四步法（[remix-mini-armbian](https://github.com/Mobius-W/remix-mini-armbian) + [remix-mini-ums-uboot](https://github.com/Mobius-W/remix-mini-ums-uboot)）：Android 5.1 root → UMS 写 TOC0 引导件到 sector 16 → 写 OS 镜像 → 冷启。之前"搬到 LE 还差两步整合"的问题，现已补上第一步、并静态验证了第二步的输入：
+1. ✅ **LE 专用 TOC0 引导件**：`remix-mini-ums-uboot` 的 `configs/remix-mini-le_defconfig` + `.github/workflows/toc0-le.yml` 产出 `uboot-toc0-le.bin`。第一步沿用已验证的 U 盘 `rescue.scr` 逃生口；第二步 `sysboot mmc 1:1 any ${scriptaddr} /extlinux/extlinux.conf` 读 LE 启动脚本，由 pxe_utils 走 `booti`。BL31 补丁在写 `DMA_SEC=0xff` 前先置 `CCU+0x60` bit6（门控）与 `CCU+0x2c0` bit6（释放复位），音频通路由此成立。
+2. ✅ **boot 脚本落点与交接已实机成立**：p1 = FAT16 卷标 `LIBREELEC` `@LBA8192`，`/extlinux/extlinux.conf` 为 `LINUX /KERNEL` + `FDT /sun50i-h64-remix-mini.dtb` + `APPEND boot=UUID=3112-2131 disk=UUID=ccd94970-…`。
+3. ✅ **整机冷启进桌面**，外设全量实测通过（见上方状态表与 [docs/定稿-20261231.md](docs/定稿-20261231.md)）。
 
-1. ✅ **LE 专用 TOC0 引导件**：在 `remix-mini-ums-uboot` 仓库新增 `configs/remix-mini-le_defconfig` 与 `.github/workflows/toc0-le.yml`，编出 `uboot-toc0-le.bin`。它第一步沿用已验证 Armbian 引导件的 U 盘 `rescue.scr` 逃生口，第二步用 `sysboot mmc 1:1 any ${scriptaddr} /extlinux/extlinux.conf` 读 LE 的 boot 脚本，再由 pxe_utils 走 `booti` 引导 `KERNEL`。CI 断言 TOC0 头、`sysboot`/`booti` 编入、BOOTCOMMAND 字符串齐全。
-2. ✅ **boot 脚本落点已实测**（2026-12-20，离线解析 CI run `48849633843` 的真实 full 镜像）：p1 = FAT16 卷标 `LIBREELEC` @LBA8192，`/extlinux/extlinux.conf` 实测内容为 `LINUX /KERNEL` + `FDT /sun50i-h64-remix-mini.dtb` + `APPEND boot=UUID=… disk=UUID=…`，与 defconfig 的 sysboot 路径逐项吻合。
-3. ⚠️ **仍未证**：`sysboot → pxe_utils → booti` 这条交接在真机上跑通、以及 LE 的 busybox init 用 `disk=UUID` 挂载 `STORAGE`（p2）成功后能进桌面。这一步只能靠实际刷机验证。
-
-刷机时把四步法里的**引导件换成 `uboot-toc0-le.bin`**（OS 镜像仍是本仓库 full 路线的 `.img.gz`），其余步骤与 Armbian 完全相同。逃生口不变：插带 `rescue.scr` 的 U 盘冷启可进 U-Boot 提示符、eMMC 仍可见，不会变砖。
-
-上机前先在 Linux 主机跑 [`tools/inspect_le_image.sh`](tools/inspect_le_image.sh)（需要 losetup/mount，macOS 不行）核对实际要刷的那张镜像的 boot 脚本落点（每次重建 APPEND 里的 UUID 会变）；结论回填 [docs/移植对照表.md](docs/移植对照表.md)。
+刷机时把四步法里的引导件换成 `uboot-toc0-le.bin`（OS 镜像用本仓库 full 路线的 `.img`/`.img.gz`），其余步骤与 Armbian 相同。逃生口不变：插带 `rescue.scr` 的 U 盘冷启可进 U-Boot 提示符、eMMC 仍可见。逐步命令、回退路径（LE SSH 写回 `uboot-ums-toc0.bin` 或 U 盘 `rescue.scr`）与校验值见 [docs/UMS刷机指南.md](docs/UMS刷机指南.md)。
 
 ## 安全边界
 
@@ -106,7 +108,9 @@ CI 侧 `overlay/tools/ci_prepare_tree.sh` 镜像 LE `scripts/unpack` 的补丁 g
 
 ## 文档索引
 
-- [docs/移植对照表.md](docs/移植对照表.md) —— Armbian → LE 移植逐项对照，每项标证据等级，未证项不写成已证；
+- [docs/定稿-20261231.md](docs/定稿-20261231.md) —— **权威定稿记录**：产物哈希、release 指针、硬件实测矩阵、根因更正；
+- [docs/UMS刷机指南.md](docs/UMS刷机指南.md) —— UMS 刷机/回退逐步命令与校验值（已按定稿更新）；
+- [docs/移植对照表.md](docs/移植对照表.md) —— Armbian → LE 移植逐项对照，含 2026-12-31 上机结论汇总；
 - [docs/upstream-pc-vs-overlay.diff](docs/upstream-pc-vs-overlay.diff) —— 与上游参照实现的差异；
 - [tools/inspect_le_image.sh](tools/inspect_le_image.sh) —— Linux 侧镜像检视（boot 落点 / overlay 生效两问）；
 - `overlay/u-boot/remix-mini-le_defconfig` —— LE 版 TOC0 引导件的 defconfig，副本与构建 workflow 在 `remix-mini-ums-uboot` 的 `configs/remix-mini-le_defconfig` 与 `.github/workflows/toc0-le.yml`；
