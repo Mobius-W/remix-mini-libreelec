@@ -9,7 +9,7 @@
 | 资产 | 权威位置 | SHA256 | 用途 |
 |---|---|---|---|
 | **LibreELEC full 镜像** | `libreelec-artifacts/full-run52725153767/LibreELEC-A64.aarch64-*.img`（CI 完成后回填实际文件名） | 以该目录 `SHA256SUMS` 为准 | 整盘 dd 写入 eMMC（同源 KERNEL + SYSTEM + DTB） |
-| **LE TOC0 引导件** | `libreelec-artifacts/toc0-le-uboot/uboot-toc0-le.bin` | `937caef6f00fb002461d9fec09e9775e78cd97ca9602d70d2458205878c4346a` | 含 Armbian 已验证 BL31 DMA 门控修复；覆盖 eMMC LBA16，BOOTCOMMAND 走 sysboot extlinux.conf |
+| **LE TOC0 引导件** | `libreelec-artifacts/toc0-le-uboot/uboot-toc0-le.bin` | `d4d4922a2791fe35777163c3fd90788c9884a76ac9e0267d66d493f6e889efbc` | BL31 修 DMA 门控+复位后再写 `DMA_SEC=0xff`（`CCU+0x60 bit6` \| `CCU+0x2c0 bit6` → dsb → `DMA_SEC=0xff`，2026-12-31 实测 `DMA_SEC=0xFF`、双声卡 `aplay` rc=0、IRQ 15 增长）；覆盖 eMMC LBA16，BOOTCOMMAND 走 sysboot extlinux.conf |
 | **UMS TOC0 引导件** | `ums-build/` release v1.0 / `armbian-dist/bootloaders/verified-release/uboot-ums-toc0.bin` | `794ffc4c35f66c1fe342885bae2d2358296c911c579421d186589fbe83a92ea6` | 阶段 A：从 Android/Armbian 写入，暴露 eMMC 为 UMS disk 0 |
 | **Armbian TOC0-DTB 引导件** | `ums-build/` release v1.0 / `armbian-dist/bootloaders/verified-release/uboot-toc0-dtb.bin` | `3319177bae410fafa164264af06438f822119eb51eef3d98c9f9929fc7b95fad` | 回退：刷回 Armbian 时覆盖 LBA16 |
 | **Armbian 镜像** | `armbian-dist/47509821078/Armbian-unofficial_27.02.0-trunk_Remix-mini_trixie_current_6.18.64_minimal.img` | 见该目录 SHA256SUMS | 回退目标 |
@@ -135,7 +135,7 @@ LE_SHA=3d1e4a2dfc4b6a90de97165851d753575273bc9132d70a70259582bf87b4c645
 
 # LE TOC0 引导件
 LE_TOC0=$ROOT/libreelec-artifacts/toc0-le-uboot/uboot-toc0-le.bin
-LE_TOC0_SHA=937caef6f00fb002461d9fec09e9775e78cd97ca9602d70d2458205878c4346a
+LE_TOC0_SHA=d4d4922a2791fe35777163c3fd90788c9884a76ac9e0267d66d493f6e889efbc
 
 # UMS TOC0 引导件（阶段 A）
 UMS_TOC0=$ROOT/armbian-dist/bootloaders/verified-release/uboot-ums-toc0.bin
