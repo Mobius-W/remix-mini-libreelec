@@ -11,12 +11,25 @@ forever -> no eth0.
 Add the ephy-ctl cell back with of_compatible matching so the MFD core
 creates the platform device from the DT child node.
 
+The cell must be added to BOTH ac200_cells[] and ac200_noirq_cells[].
+ac200_probe() defaults to ac200_noirq_cells[] and only switches to
+ac200_cells[] when client->irq > 0.  The Remix mini's AC200 INTB is not
+wired (the DT mfd@10 node carries no interrupts property), so client->irq
+is 0 and ac200_noirq_cells[] is the table actually handed to
+devm_mfd_add_devices().  The previous version of this patch added the cell
+only to ac200_cells[], leaving the noirq path without it: the ephy-ctl
+platform device was still never created, &ac200_ephy_ctl had no
+clock/reset provider, dwmac-sun8i kept deferring, and eth0 stayed dead.
+Verified against the base drivers/mfd/ac200.c at v7.4-rc6 (LE's kernel
+base): the cell now lands in both tables, so the noirq probe path creates
+the device too.
+
 Signed-off-by: Qoder <qoder@localhost>
 ---
 diff --git a/drivers/mfd/ac200.c b/drivers/mfd/ac200.c
---- a/drivers/mfd/ac200.c
-+++ b/drivers/mfd/ac200.c
-@@ -84,6 +84,7 @@
+--- a/drivers/mfd/ac200.c	2026-12-31 12:23:30
++++ b/drivers/mfd/ac200.c	2026-12-31 12:23:30
+@@ -84,11 +84,13 @@
  static const struct mfd_cell ac200_cells[] = {
  	AC200_CELL("ac200-codec", ac200_codec_supplies, NULL),
  	AC200_CELL("ac200-tve", ac200_tve_supplies, ac200_tve_resources),
@@ -24,5 +37,11 @@ diff --git a/drivers/mfd/ac200.c b/drivers/mfd/ac200.c
  };
  
  static const struct mfd_cell ac200_noirq_cells[] = {
+ 	AC200_CELL("ac200-codec", ac200_codec_supplies, NULL),
+ 	AC200_CELL("ac200-tve", ac200_tve_supplies, NULL),
++	{ .name = "ac200-ephy-ctl", .of_compatible = "x-powers,ac200-ephy-ctl" },
+ };
+ 
+ static void ac200_disable_intb(void *data)
 -- 
 2.39.0
