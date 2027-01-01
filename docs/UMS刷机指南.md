@@ -12,7 +12,7 @@
 | **LibreELEC full 镜像（压缩，发布原件）** | 同上 `.img.gz`；Release `le-remix-mini-full-latest` | `8b9ebf9ab8f548e91fc4e86cacd3f1239ad3df9147ba568c4e462908951e795c`（179,524,990 B） | 存档 / 分发 |
 | **LE TOC0 引导件** | `/Users/wcg/Downloads/Armbian/Remix mini/uboot-toc0-le.bin`；工作区 `libreelec-artifacts/toc0-le-uboot/`；Release `remix-mini-ums-uboot` `v1.1` | `d4d4922a2791fe35777163c3fd90788c9884a76ac9e0267d66d493f6e889efbc`（921,021 B） | 覆盖 eMMC LBA16；BL31 先置 `CCU+0x60` bit6（门控）+ `CCU+0x2c0` bit6（释放 DMA 复位）→ `dsb` → `DMA_SEC=0xff`；BOOTCOMMAND 走 sysboot extlinux.conf |
 | **UMS TOC0 引导件** | 本地定稿文件夹 / `ums-build/`；Release `v1.1`（v1.0 同值） | `794ffc4c35f66c1fe342885bae2d2358296c911c579421d186589fbe83a92ea6`（904,509 B） | 阶段 A：从现有 root 系统写入，暴露 eMMC 为 UMS disk 0 |
-| **Armbian TOC0-DTB 引导件** | 同上 | `3319177bae410fafa164264af06438f822119eb51eef3d98c9f9929fc7b95fad`（921,037 B） | 回退：刷回 Armbian 时覆盖 LBA16 |
+| **Armbian TOC0-DTB 引导件** | 同上 | `dcc7d2115f2d9f600c5ca1490b5890c6c515a1fb83c5bc2c7d0a35965570d03b`（921,021 B，Release `v1.2`，2027-01-01 重编 v2 BL31） | 回退：刷回 Armbian 时覆盖 LBA16 |
 | **Armbian 镜像（基线）** | `/Users/wcg/Downloads/Armbian/Remix mini/Armbian-unofficial_27.02.0-trunk_Remix-mini_trixie_current_6.18.64_minimal.img.zst`；Release `remix-mini-armbian` `armbian-baseline-20261207` | `e59974fc4ad1e26e5cc76c27b512229a5a24e7090d35e9d865f78367cd07cde4`（732,013,156 B） | 回退目标 |
 | **刷机脚本（LE）** | `tools/flash_ums_libreelec.sh` | — | 阶段 B：整盘写 LE + TOC0-LE 覆盖 LBA16（`EXPECT_BOOT_SHA256` 默认即 `d4d4922a…`） |
 | **刷机脚本（Armbian）** | `tools/flash_armbian_macos.sh` | — | 回退：整盘写 Armbian + TOC0-DTB 覆盖 LBA16 |
@@ -81,7 +81,7 @@ zstd -d "$D/Armbian-unofficial_27.02.0-trunk_Remix-mini_trixie_current_6.18.64_m
 # 解压后 .img SHA 见 armbian-dist/47509821078/SHA256SUMS（c866a1f2…）
 sudo DISK=/dev/disk9 RAW=/dev/rdisk9 \
   IMG=/tmp/armbian-baseline.img EXPECT_SHA256=c866a1f21faf58cf7a8071cb4e23d6cc79f6d1bde30a8256e67b941d4612cc10 \
-  EXPECT_BOOT_SHA256=3319177bae410fafa164264af06438f822119eb51eef3d98c9f9929fc7b95fad \
+  EXPECT_BOOT_SHA256=dcc7d2115f2d9f600c5ca1490b5890c6c515a1fb83c5bc2c7d0a35965570d03b \
   bash "$ROOT/tools/flash_armbian_macos.sh"
 ```
 
@@ -124,7 +124,7 @@ UMS_TOC0_SHA=794ffc4c35f66c1fe342885bae2d2358296c911c579421d186589fbe83a92ea6
 
 # Armbian TOC0-DTB 引导件（回退）
 ARM_TOC0="$D/uboot-toc0-dtb.bin"
-ARM_TOC0_SHA=3319177bae410fafa164264af06438f822119eb51eef3d98c9f9929fc7b95fad
+ARM_TOC0_SHA=dcc7d2115f2d9f600c5ca1490b5890c6c515a1fb83c5bc2c7d0a35965570d03b
 
 # Armbian 基线（zst）
 ARM_ZST="$D/Armbian-unofficial_27.02.0-trunk_Remix-mini_trixie_current_6.18.64_minimal.img.zst"
